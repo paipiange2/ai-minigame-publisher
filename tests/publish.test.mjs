@@ -37,6 +37,42 @@ test("list --json returns all 13 platforms and 7 presets", () => {
   assert.equal(Object.keys(data.presets).length, 7);
 });
 
+test("explicit false and zero do not authorize actions", () => {
+  const tmp = makeTempDir("amp-consent-");
+  try {
+    fs.writeFileSync(path.join(tmp, "index.html"), "<html></html>");
+    // This target only writes local handoff files, even if execution is enabled.
+    const base = ["run", tmp, "--platforms", "youtube-playables", "--json"];
+    for (const [args, execute, submit] of [
+      [[], false, false],
+      [["--execute=false", "--confirm-submit=false"], false, false],
+      [["--execute=false", "--confirm-submit=true"], false, false],
+      [["--execute", "0", "--confirm-submit"], false, false],
+      [["--execute", "--confirm-submit", "false"], true, false],
+      [["--execute=1", "--confirm-submit=0"], true, false],
+      [["--execute", "--confirm-submit"], true, true]
+    ]) {
+      const result = runCli([...base, ...args]);
+      assert.equal(result.exitCode, 0, args.join(" "));
+      const report = JSON.parse(result.stdout);
+      assert.deepEqual([report.execute, report.confirmSubmit], [execute, submit], args.join(" "));
+    }
+    for (const args of [["--yes=0"], ["--yes", "FALSE"]]) {
+      const setup = runCli(["setup", "--platforms", "youtube-playables", ...args, "--json"]);
+      assert.equal(setup.exitCode, 0);
+      assert.equal(JSON.parse(setup.stdout).executed, false);
+    }
+
+    for (const invalid of [["--execute=maybe"], ["--execute", "--confirm-submit="], ["--execute=false", "--execute"]]) {
+      const result = runCli([...base, ...invalid]);
+      assert.equal(result.exitCode, 2);
+      assert.equal(JSON.parse(result.stdout).ok, false);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("unknown platform returns exit code 2 with ok:false", () => {
   const tmp = makeTempDir("amp-bad-plat-");
   try {

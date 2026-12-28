@@ -42,6 +42,9 @@ function loadRegistry() {
   return JSON.parse(raw);
 }
 
+// Reject ambiguous consent before starting any installer or platform adapter.
+const ACTION_FLAGS = new Set(["execute", "confirm-submit", "yes", "open", "auth", "live"]);
+
 function parseArgs(argv) {
   const positionals = [];
   const flags = {};
@@ -49,18 +52,23 @@ function parseArgs(argv) {
     const token = argv[i];
     if (token.startsWith("--")) {
       const eqIdx = token.indexOf("=");
+      const key = eqIdx === -1 ? token.slice(2) : token.slice(2, eqIdx);
+      let value = true;
       if (eqIdx !== -1) {
-        flags[token.slice(2, eqIdx)] = token.slice(eqIdx + 1);
-      } else {
-        const key = token.slice(2);
-        const next = argv[i + 1];
-        if (next && !next.startsWith("--")) {
-          flags[key] = next;
-          i += 1;
-        } else {
-          flags[key] = true;
+        value = token.slice(eqIdx + 1);
+      } else if (argv[i + 1] !== undefined && !argv[i + 1].startsWith("--")) {
+        value = argv[++i];
+      }
+      if (ACTION_FLAGS.has(key)) {
+        if (Object.hasOwn(flags, key)) throw new Error(`请只指定一次 --${key}。`);
+        if (value !== true) {
+          if (!/^(true|false|1|0)$/i.test(value)) {
+            throw new Error(`--${key} 仅接受 true、false、1 或 0。`);
+          }
+          value = /^(true|1)$/i.test(value);
         }
       }
+      flags[key] = value;
     } else {
       positionals.push(token);
     }
@@ -1768,11 +1776,11 @@ function printHumanRunReport(report) {
 }
 
 async function main() {
-  const { command, positionals, flags } = parseArgs(process.argv.slice(2));
-  const asJson = Boolean(flags.json);
-  const registry = loadRegistry();
-
+  let asJson = process.argv.includes("--json");
   try {
+    const { command, positionals, flags } = parseArgs(process.argv.slice(2));
+    asJson = Boolean(flags.json);
+    const registry = loadRegistry();
     if (command === "help" || flags.help) {
       console.log([
         "AI Mini-Game Multi-Platform Publisher (publish.mjs)",

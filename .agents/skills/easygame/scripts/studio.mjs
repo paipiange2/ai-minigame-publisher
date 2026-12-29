@@ -352,6 +352,7 @@ async function triggerSinglePlatformLogin(platformId, credPath = CREDENTIALS_PAT
   else if (platformId === "taptap-maker" || platformId === "taptap-play") loginArgs = ["auth", "login"];
   else if (platformId === "douyin-xiaozhan") loginArgs = ["login", "--json"];
   else if (platformId === "douyin-interest-card") loginArgs = ["login", "--platform", "creator", "--json"];
+  else if (platformId === "xiaohongshu-widget") loginArgs = ["login", "--agent"];
   else if (platformId === "itch-io") loginArgs = ["login"];
   else throw new Error(`暂不支持自动拉起登录：${platformId}`);
 
@@ -382,8 +383,23 @@ async function triggerSinglePlatformLogin(platformId, credPath = CREDENTIALS_PAT
       settled = true;
       const combined = `${stdout}\n${stderr}`.trim();
       let parsed = null;
+      let promptObj = null;
+      for (const rawLine of combined.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line.startsWith("PROMPT:")) {
+          try { promptObj = JSON.parse(line.slice("PROMPT:".length)); } catch { /* ignore */ }
+        }
+      }
       try { parsed = JSON.parse(stdout.trim()); } catch { /* ignore */ }
+      let qrDataUrl = null;
+      if (promptObj?.qrCodePath && fs.existsSync(promptObj.qrCodePath)) {
+        try {
+          qrDataUrl = `data:image/png;base64,${fs.readFileSync(promptObj.qrCodePath).toString("base64")}`;
+        } catch { /* ignore */ }
+      }
       const authUrl =
+        promptObj?.authorizeH5Url ||
+        promptObj?.authorizeUrl ||
         parsed?.auth_url ||
         parsed?.login_url ||
         parsed?.url ||
@@ -391,18 +407,21 @@ async function triggerSinglePlatformLogin(platformId, credPath = CREDENTIALS_PAT
         parsed?.data?.url ||
         extractFirstUrl(combined);
       const userMsg =
+        promptObj?.message ||
         parsed?.data?.userMessage ||
         parsed?.message ||
         parsed?.tip ||
         (authUrl ? "已获取官方扫码/授权链接，请点击下方按钮在浏览器完成登录，完成后点击「刷新登录状态」。" : "已拉起官方登录流程（如浏览器已自动弹出，请直接扫码或确认授权）。");
 
       resolve({
-        ok: exitCode === null || exitCode === 0 || exitCode === 7 || Boolean(authUrl),
+        ok: exitCode === null || exitCode === 0 || exitCode === 7 || Boolean(authUrl) || Boolean(qrDataUrl),
         platformId,
         mode: pendingCallback ? "interactive_pending" : "completed",
         pendingCallback,
         exitCode,
         authUrl,
+        qrDataUrl,
+        userCode: promptObj?.userCode || null,
         message: userMsg,
         output: combined.slice(0, 1200)
       });
@@ -410,7 +429,7 @@ async function triggerSinglePlatformLogin(platformId, credPath = CREDENTIALS_PAT
 
     child.stdout?.on("data", (d) => {
       stdout += d.toString("utf8");
-      if (extractFirstUrl(stdout)) {
+      if (stdout.includes("PROMPT:") || extractFirstUrl(stdout)) {
         setTimeout(() => finish(true), 600);
       }
     });
@@ -1311,6 +1330,7 @@ export function createStudioServer({
         let args;
         if (action === "submit") {
           args = ["run", projDir, "--platforms", platforms.join(","), "--out", outDir, "--execute", "--confirm-submit", "--json"];
+          if (body.xhsPreviewConfirmed) args.splice(-1, 0, "--xhs-preview-confirmed");
         } else if (action === "preview") {
           args = ["run", projDir, "--platforms", platforms.join(","), "--out", outDir, "--execute", "--json"];
         } else {

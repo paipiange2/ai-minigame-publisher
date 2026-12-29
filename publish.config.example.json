@@ -22,6 +22,14 @@
       "devId": "",
       "appId": ""
     },
+    "xiaohongshu-widget": {
+      "appName": "示例小游戏",
+      "slogan": "三秒上手的休闲点星小游戏",
+      "icon": "./icon.png",
+      "cover": "./cover-3x4.png",
+      "category": "",
+      "source": "thirdAgent"
+    },
     "roblox-build": {
       "universeId": "",
       "placeId": "",

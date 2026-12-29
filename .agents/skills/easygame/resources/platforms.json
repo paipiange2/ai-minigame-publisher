@@ -39,7 +39,7 @@
       ]
     },
     "cli-auto": {
-      "label": "官方 CLI / API 全自动直发（8 个）",
+      "label": "官方 CLI / API 全自动直发（9 个）",
       "description": "支持命令行或开放 API 直接上传与提审的平台",
       "platforms": [
         "douyin-xiaozhan",
@@ -47,6 +47,7 @@
         "bilibili-toy",
         "taptap-maker",
         "taptap-play",
+        "xiaohongshu-widget",
         "roblox-build",
         "meta-horizon",
         "itch-io"
@@ -269,25 +270,54 @@
       "order": 6,
       "name": "小红书小工具",
       "region": "cn",
-      "tier": "B",
-      "tierLabel": "自动打包 + 浏览器辅助/一键台上传",
+      "tier": "A",
+      "tierLabel": "官方 redapp CLI 管理与自动发布",
       "acceptedProjectKinds": ["h5-web"],
-      "maxBundleSizeMB": 20,
+      "maxBundleSizeMB": 30,
       "cli": {
-        "primary": "xhs-mp-compiler-cli",
-        "uploadBin": null,
-        "autoInstallSupported": false,
-        "installHint": "无公开个人直发 CLI，使用自动打包 ZIP + 浏览器辅助或 Launchpad 上传至小红书创作者服务平台",
-        "authCommand": null,
-        "verifyCommand": null,
-        "uploadCommand": null
+        "primary": "redapp",
+        "uploadBin": "redapp",
+        "npmPackage": "redskillhub-upload",
+        "autoInstallSupported": true,
+        "windowsFallbackPath": "%APPDATA%\\npm\\redapp.cmd",
+        "unixFallbackPath": "~/.redapp-cli/bin/redapp",
+        "installHintWindows": "npm install -g redskillhub-upload@latest --registry=https://registry.npmjs.org/",
+        "installHintUnix": "npm install -g redskillhub-upload@latest --registry=https://registry.npmjs.org/",
+        "authCommand": "redapp login --agent",
+        "verifyCommand": "redapp whoami --agent",
+        "configCommand": "redapp config --source thirdAgent --agent",
+        "uploadCommand": "redapp upload --file <zip> --type pkg --dry-run / --confirm <planHash> --agent",
+        "previewUploadCommand": "redapp preview --source thirdAgent --file <preview.json> --dry-run / --confirm <planHash> --qr-out <qr.png> --agent",
+        "submitCommand": "redapp submit --source thirdAgent --file <submit.json> --dry-run / --confirm <planHash> --agent",
+        "officialSkillUrls": {
+          "redapp-cli": "https://fe-video-qc.xhscdn.com/fe-platform-file/104101b83291h1agjko06b6titltg0000000003dj8a7f0",
+          "minitool-zip-builder": "https://fe-static.xhscdn.com/minitool/20261117152455/minitool-zip-builder-1.11.1.skill"
+        }
       },
-      "companionSkill": null,
+      "companionSkill": "redapp-cli",
+      "companionSkills": ["redapp-cli", "minitool-zip-builder"],
       "requiredEnv": [],
-      "optionalConfigFields": ["coverPath", "tags"],
+      "optionalConfigFields": [
+        "appId",
+        "appName",
+        "slogan",
+        "icon",
+        "cover",
+        "category",
+        "categories",
+        "authorizations",
+        "advancedAbilities",
+        "paySetting",
+        "rewardAbility",
+        "source",
+        "env",
+        "apiBase",
+        "autoExternalizeScripts",
+        "previewConfirmed"
+      ],
       "portalUrl": "https://creator.xiaohongshu.com/",
       "bestFor": "女性消费、情感测试、穿搭、旅行、治愈养成、高裂变晒图",
-      "notes": "自动校验 index.html 与相对资源路径并产出干净 H5 ZIP，通过浏览器辅助上传或 Launchpad 一键复制信息直达后台。"
+      "notes": "官方 redskillhub-upload (redapp CLI) + minitool-zip-builder 规范：自动外置内联脚本适配容器 CSP、校验 10MiB ZIP/30MiB 解压上限与 14 字名称简介/1:1 图标/3:4 封面，支持 upload → 真机扫码 preview → 二次确认 submit 送审，以及 config/list/status/history/edit/dev 全流程 Agent 管理。"
     },
     {
       "id": "tencent-youdianling",

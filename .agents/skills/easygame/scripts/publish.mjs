@@ -2,7 +2,7 @@
 /**
  * AI Mini-Game Multi-Platform Publisher Orchestrator
  * Zero external dependencies (Node.js 18+ built-ins only).
- * Supports: studio | list | doctor [--auth] | setup | login | scan | inspect | plan | pack | run | status | open | create-taptap-draft
+ * Supports: studio | list | doctor [--auth] | setup | login | scan | inspect | plan | pack | run | status | open | create-taptap-draft | xhs
  */
 
 import fs from "node:fs";
@@ -26,6 +26,10 @@ const DEFAULT_EXCLUDES = new Set([
   "node_modules",
   ".douyin-interact-bridge-cli",
   ".dycard",
+  ".skill",
+  ".claude",
+  ".codex",
+  "xhs-session.json",
   "dist-publish",
   ".studio-backup",
   ".DS_Store",
@@ -44,7 +48,7 @@ function loadRegistry() {
 }
 
 // Reject ambiguous consent before starting any installer or platform adapter.
-const ACTION_FLAGS = new Set(["execute", "confirm-submit", "yes", "open", "no-open", "auth", "live", "dry-run"]);
+const ACTION_FLAGS = new Set(["execute", "confirm-submit", "xhs-preview-confirmed", "yes", "open", "no-open", "auth", "live", "dry-run", "no-fix", "cancel", "history"]);
 
 function parseArgs(argv) {
   const positionals = [];
@@ -213,6 +217,845 @@ export function createZipFromDir(sourceDir, outputZipPath, { extraExcludes = new
 }
 
 // ============================================================================
+// Safe PKZIP Extractor, Image Inspector, Xiaohongshu CSP Audit & redapp Helpers
+// ============================================================================
+
+const XHS_MIB = 1024 * 1024;
+const XHS_ZIP_HARD_LIMIT = 10 * XHS_MIB;
+const XHS_ZIP_RECOMMENDED_LIMIT = 2 * XHS_MIB;
+const XHS_UNPACKED_HARD_LIMIT = 30 * XHS_MIB;
+const XHS_SINGLE_FILE_LIMIT = 10 * XHS_MIB;
+const XHS_TEXT_FILE_WARNING = 2 * XHS_MIB;
+const XHS_TEXT_TOTAL_WARNING = 5 * XHS_MIB;
+const XHS_ICON_MAX_BYTES = 5 * XHS_MIB;
+const XHS_COVER_MAX_BYTES = 10 * XHS_MIB;
+const XHS_TEXT_EXTS = new Set([".html", ".css", ".js", ".json"]);
+const XHS_ALLOWED_EXTS = new Set([
+  ".html", ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
+  ".woff", ".woff2", ".json", ".mp3", ".wav", ".ogg", ".m4a", ".mp4", ".webm", ".txt"
+]);
+const REDAPP_REQUIRED_HELP_TOKENS = [
+  "config",
+  "list",
+  "status",
+  "history",
+  "upload",
+  "preview",
+  "submit",
+  "edit",
+  "--env",
+  "--agent",
+  "--dry-run",
+  "--confirm"
+];
+
+export function extractZipSafe(zipBuf, destDir) {
+  if (!Buffer.isBuffer(zipBuf) || zipBuf.length < 22) {
+    throw new Error("无效的 ZIP 归档：文件过小或非二进制 Buffer");
+  }
+  const minEocd = Math.max(0, zipBuf.length - 22 - 65535);
+  let eocdOff = -1;
+  for (let i = zipBuf.length - 22; i >= minEocd; i -= 1) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocdOff = i;
+      break;
+    }
+  }
+  if (eocdOff === -1) {
+    throw new Error("文件不是有效的 ZIP 归档（未找到 End of Central Directory）");
+  }
+
+  const totalEntries = zipBuf.readUInt16LE(eocdOff + 10);
+  const cdSize = zipBuf.readUInt32LE(eocdOff + 12);
+  const cdOffset = zipBuf.readUInt32LE(eocdOff + 16);
+  if (cdOffset + cdSize > zipBuf.length) {
+    throw new Error("ZIP Central Directory 越界或已损坏");
+  }
+
+  const absDest = path.resolve(destDir);
+  fs.mkdirSync(absDest, { recursive: true });
+
+  const extractedFiles = [];
+  const skippedEntries = [];
+  const seenNames = new Set();
+  let pos = cdOffset;
+
+  for (let idx = 0; idx < totalEntries; idx += 1) {
+    if (pos + 46 > zipBuf.length || zipBuf.readUInt32LE(pos) !== 0x02014b50) {
+      throw new Error(`ZIP Central Directory 第 ${idx + 1} 项签名无效`);
+    }
+    const method = zipBuf.readUInt16LE(pos + 10);
+    const expectedCrc = zipBuf.readUInt32LE(pos + 16);
+    const compSize = zipBuf.readUInt32LE(pos + 20);
+    const uncompSize = zipBuf.readUInt32LE(pos + 24);
+    const nameLen = zipBuf.readUInt16LE(pos + 28);
+    const extraLen = zipBuf.readUInt16LE(pos + 30);
+    const commentLen = zipBuf.readUInt16LE(pos + 32);
+    const externalAttr = zipBuf.readUInt32LE(pos + 38);
+    const localHeaderOff = zipBuf.readUInt32LE(pos + 42);
+    const rawName = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    const isSymlink = ((externalAttr >>> 16) & 0xf000) === 0xa000;
+    if (isSymlink) {
+      throw new Error(`ZIP 包含软链接，已拒绝：${rawName}`);
+    }
+    if (!rawName || rawName.includes("\0") || rawName.includes("\\") || rawName.startsWith("/") || /^[A-Za-z]:/.test(rawName)) {
+      throw new Error(`ZIP 包含不安全路径：${rawName}`);
+    }
+    const parts = rawName.split("/").filter((p) => p.length > 0);
+    if (parts.some((p) => p === "." || p === "..")) {
+      throw new Error(`ZIP 包含路径越界（ZIP Slip）：${rawName}`);
+    }
+    if (parts.some((p) => p === "__MACOSX" || p === ".DS_Store" || p.startsWith("._") || p.startsWith("."))) {
+      skippedEntries.push(rawName);
+      continue;
+    }
+    const normKey = parts.join("/") + (rawName.endsWith("/") ? "/" : "");
+    if (seenNames.has(normKey)) {
+      throw new Error(`ZIP 包含重复路径：${rawName}`);
+    }
+    seenNames.add(normKey);
+
+    if (rawName.endsWith("/") || parts.length === 0) continue;
+
+    const targetPath = path.resolve(absDest, ...parts);
+    if (!targetPath.startsWith(absDest + path.sep)) {
+      throw new Error(`ZIP 解压路径越出目标目录：${rawName}`);
+    }
+
+    if (localHeaderOff + 30 > zipBuf.length || zipBuf.readUInt32LE(localHeaderOff) !== 0x04034b50) {
+      throw new Error(`ZIP 本地文件头损坏：${rawName}`);
+    }
+    const lfhNameLen = zipBuf.readUInt16LE(localHeaderOff + 26);
+    const lfhExtraLen = zipBuf.readUInt16LE(localHeaderOff + 28);
+    const dataStart = localHeaderOff + 30 + lfhNameLen + lfhExtraLen;
+    if (dataStart + compSize > zipBuf.length) {
+      throw new Error(`ZIP 数据段越界：${rawName}`);
+    }
+    const compSlice = zipBuf.subarray(dataStart, dataStart + compSize);
+    let data;
+    if (method === 0) {
+      data = compSlice;
+    } else if (method === 8) {
+      data = zlib.inflateRawSync(compSlice);
+    } else {
+      throw new Error(`ZIP 使用不支持的压缩方法 (${method})：${rawName}`);
+    }
+    if (data.length !== uncompSize) {
+      throw new Error(`ZIP 解压大小不匹配：${rawName}`);
+    }
+    if (crc32(data) !== expectedCrc) {
+      throw new Error(`ZIP CRC32 校验失败：${rawName}`);
+    }
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, data);
+    extractedFiles.push(parts.join("/"));
+  }
+
+  return { extractedFiles, skippedEntries };
+}
+
+export function inspectImageBasic(filePath) {
+  const abs = path.resolve(filePath);
+  if (!fs.existsSync(abs)) {
+    return { ok: false, format: null, sizeBytes: 0, width: 0, height: 0, error: `图片文件不存在：${abs}` };
+  }
+  const stat = fs.lstatSync(abs);
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    return { ok: false, format: null, sizeBytes: 0, width: 0, height: 0, error: "图片必须是普通文件（不能为目录或软链接）" };
+  }
+  if (stat.size === 0) {
+    return { ok: false, format: null, sizeBytes: 0, width: 0, height: 0, error: "图片文件为空（0 字节）" };
+  }
+  const buf = fs.readFileSync(abs);
+
+  // PNG: 8-byte signature + IHDR chunk
+  if (
+    buf.length >= 24 &&
+    buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) &&
+    buf.toString("ascii", 12, 16) === "IHDR"
+  ) {
+    return {
+      ok: true,
+      format: "png",
+      sizeBytes: stat.size,
+      width: buf.readUInt32BE(16),
+      height: buf.readUInt32BE(20),
+      error: null
+    };
+  }
+
+  // JPEG: FF D8 FF + SOF0..SOF15 (excluding DHT/JPG/DAC)
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    let i = 2;
+    while (i < buf.length) {
+      if (buf[i] !== 0xff) {
+        i += 1;
+        continue;
+      }
+      while (i < buf.length && buf[i] === 0xff) i += 1;
+      if (i >= buf.length) break;
+      const marker = buf[i];
+      i += 1;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+      if (i + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(i);
+      if (segLen < 2 || i + segLen > buf.length) break;
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        if (segLen >= 7) {
+          const height = buf.readUInt16BE(i + 3);
+          const width = buf.readUInt16BE(i + 5);
+          return { ok: true, format: "jpg", sizeBytes: stat.size, width, height, error: null };
+        }
+      }
+      i += segLen;
+    }
+    return { ok: false, format: "jpg", sizeBytes: stat.size, width: 0, height: 0, error: "无法解析 JPEG 尺寸（SOF 帧缺失）" };
+  }
+
+  if (buf.length >= 6 && (buf.toString("ascii", 0, 6) === "GIF87a" || buf.toString("ascii", 0, 6) === "GIF89a")) {
+    return { ok: true, format: "gif", sizeBytes: stat.size, width: buf.readUInt16LE(6), height: buf.readUInt16LE(8), error: null };
+  }
+  if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
+    return { ok: true, format: "webp", sizeBytes: stat.size, width: 0, height: 0, error: null };
+  }
+  return { ok: false, format: "unknown", sizeBytes: stat.size, width: 0, height: 0, error: "未能识别图片格式（需真实 JPG/PNG 字节头，不能仅改后缀）" };
+}
+
+export function validateXiaohongshuImage(filePath, role) {
+  const info = inspectImageBasic(filePath);
+  const errors = [];
+  if (!info.ok) {
+    errors.push(info.error || "图片无效");
+    return { ok: false, ...info, errors };
+  }
+  if (info.format !== "png" && info.format !== "jpg") {
+    errors.push(`当前图片真实格式为 ${info.format}，小红书发布${role === "icon" ? "图标" : "封面"}仅支持 JPG/JPEG/PNG`);
+  }
+  const maxBytes = role === "icon" ? XHS_ICON_MAX_BYTES : XHS_COVER_MAX_BYTES;
+  const maxLabel = role === "icon" ? "5 MiB" : "10 MiB";
+  if (info.sizeBytes > maxBytes) {
+    errors.push(`${role === "icon" ? "图标" : "封面"}体积 ${(info.sizeBytes / XHS_MIB).toFixed(2)} MiB，超过小红书 ${maxLabel} 上限`);
+  }
+  if (info.width <= 0 || info.height <= 0) {
+    errors.push("无法读取有效图片像素尺寸");
+  } else if (role === "icon" && info.width !== info.height) {
+    errors.push(`当前图标尺寸 ${info.width}×${info.height}，小红书要求 1:1 正方形（如 512×512）`);
+  } else if (role === "cover" && info.width * 4 !== info.height * 3) {
+    errors.push(`当前封面尺寸 ${info.width}×${info.height}，小红书要求 3:4 竖版比例（width*4 === height*3）`);
+  }
+  return { ...info, ok: errors.length === 0, errors };
+}
+
+function isXhsExcludedFile(name) {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".map")) return true;
+  if (
+    lower === "package.json" ||
+    lower === "package-lock.json" ||
+    lower === "pnpm-lock.yaml" ||
+    lower === "yarn.lock" ||
+    lower === "xhs-session.json" ||
+    lower === ".redapp-session.json" ||
+    lower.startsWith(".redapp") ||
+    lower.startsWith("vite.config.") ||
+    lower.startsWith("webpack.config.") ||
+    lower.startsWith("rollup.config.") ||
+    lower === "tsconfig.json" ||
+    (lower.startsWith("tsconfig.") && lower.endsWith(".json"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function stripJsComments(code) {
+  return String(code || "")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, "$1 ");
+}
+
+export function stageAndAuditXiaohongshuBundle(
+  sourceRoot,
+  stageDir,
+  { extraExcludes = new Set(), skipAbsDir = null, autoExternalizeScripts = true } = {}
+) {
+  const absSource = path.resolve(sourceRoot);
+  const absStage = path.resolve(stageDir);
+  fs.mkdirSync(absStage, { recursive: true });
+
+  const sourceFiles = collectFiles(absSource, { extraExcludes, skipAbsDir });
+  const excludedForXhs = [];
+  const stagedRelPaths = new Set();
+
+  for (const f of sourceFiles) {
+    const baseName = path.basename(f.relPath);
+    if (isXhsExcludedFile(baseName)) {
+      excludedForXhs.push(f.relPath);
+      continue;
+    }
+    const dest = path.join(absStage, ...f.relPath.split("/"));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(f.absPath, dest);
+    fs.utimesSync(dest, f.mtime, f.mtime);
+    stagedRelPaths.add(f.relPath);
+  }
+
+  const errors = [];
+  const warnings = [];
+  const autoFixes = [];
+  const sdkUsage = { rewardAuthor: "unused", ai_chat: "unused", apiCloudStore: "unused" };
+  const sdkEvidence = { rewardAuthor: [], ai_chat: [], apiCloudStore: [] };
+
+  if (excludedForXhs.length > 0) {
+    autoFixes.push(`已自动过滤 ${excludedForXhs.length} 个构建配置/SourceMap 文件（如 ${excludedForXhs.slice(0, 3).join(", ")}）`);
+  }
+
+  const indexStagePath = path.join(absStage, "index.html");
+  if (!fs.existsSync(indexStagePath)) {
+    errors.push("根目录缺少 index.html（小红书小工具要求 ZIP 根目录直接包含 index.html）");
+  } else {
+    const indexMtime = fs.statSync(indexStagePath).mtime;
+    let html = fs.readFileSync(indexStagePath, "utf8");
+    let inlineCounter = 0;
+    let extractedCount = 0;
+    let hasInlineScriptUnfixed = false;
+    let hasModuleScript = false;
+
+    const updatedHtml = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (fullMatch, attrs = "", body = "") => {
+      const hasSrc = /\bsrc\s*=/i.test(attrs);
+      const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      const scriptType = typeMatch ? (typeMatch[1] ?? typeMatch[2] ?? typeMatch[3] ?? "").trim().toLowerCase() : "";
+
+      if (scriptType === "module") {
+        hasModuleScript = true;
+        return fullMatch;
+      }
+      if (hasSrc) {
+        return fullMatch;
+      }
+      // Preserve non-JS data blocks (WebGL shaders, JSON data, importmap, templates)
+      if (scriptType && scriptType !== "text/javascript" && scriptType !== "application/javascript") {
+        return fullMatch;
+      }
+      if (!body.trim()) {
+        return fullMatch;
+      }
+      if (!autoExternalizeScripts) {
+        hasInlineScriptUnfixed = true;
+        return fullMatch;
+      }
+
+      inlineCounter += 1;
+      let scriptRel = `xhs-inline-${inlineCounter}.js`;
+      while (stagedRelPaths.has(scriptRel) || fs.existsSync(path.join(absStage, scriptRel))) {
+        inlineCounter += 1;
+        scriptRel = `xhs-inline-${inlineCounter}.js`;
+      }
+      const scriptAbsPath = path.join(absStage, scriptRel);
+      fs.writeFileSync(scriptAbsPath, body.replace(/^\r?\n/, ""), "utf8");
+      fs.utimesSync(scriptAbsPath, indexMtime, indexMtime);
+      stagedRelPaths.add(scriptRel);
+      extractedCount += 1;
+
+      const cleanedAttrs = attrs.trim();
+      const attrPart = cleanedAttrs ? ` ${cleanedAttrs}` : "";
+      return `<script${attrPart} src="./${scriptRel}"></script>`;
+    });
+
+    if (extractedCount > 0) {
+      fs.writeFileSync(indexStagePath, updatedHtml, "utf8");
+      fs.utimesSync(indexStagePath, indexMtime, indexMtime);
+      html = updatedHtml;
+      autoFixes.push(`已自动将 index.html 中 ${extractedCount} 段内联 <script> 外置为独立 .js 文件以适配小红书容器 CSP（script-src 不允许 unsafe-inline）`);
+    }
+    if (hasInlineScriptUnfixed) {
+      warnings.push("index.html 含内联 <script>：小红书容器 CSP 禁止内联脚本，须外置为 <script src=\"./app.js\">。");
+    }
+    if (hasModuleScript) {
+      warnings.push("检测到 <script type=\"module\">：小红书离线 ZIP 容器不支持 ES Module 相对 import，建议打包为经典脚本 <script src=\"./app.js\">。");
+    }
+    if (/\son(?:click|dblclick|touchstart|touchend|touchmove|pointerdown|pointerup|mousedown|mouseup|change|submit|input|keydown|keyup|load|error)\s*=/i.test(html)) {
+      warnings.push("index.html 含行内事件属性（如 onclick=）：小红书容器 CSP 会拦截行内事件，请改用 addEventListener。");
+    }
+    if (/javascript\s*:/i.test(html)) {
+      warnings.push("index.html 含 javascript: URI，会被小红书容器 CSP 拦截。");
+    }
+    if (/<base\s+href/i.test(html)) {
+      warnings.push("index.html 含 <base href>，小红书真机容器禁止使用 <base href>。");
+    }
+    if (/<iframe\b|<object\b/i.test(html)) {
+      warnings.push("index.html 含 <iframe> 或 <object>，小红书小工具容器禁止嵌入 iframe/object。");
+    }
+    if (/<meta[^>]+http-equiv\s*=\s*["']?Content-Security-Policy["']?/i.test(html)) {
+      warnings.push("index.html 含自定义 CSP <meta>，小红书容器由平台统一管理安全策略，请移除自建 CSP。");
+    }
+    if (/\b(?:src|href)\s*=\s*["']\/(?!\/)/i.test(html)) {
+      warnings.push("index.html 含根绝对路径引用（如 /assets/...），小红书离线包须全部使用相对路径（./assets/...）。");
+    }
+  }
+
+  const finalFiles = collectFiles(absStage);
+  let unpackedTotal = 0;
+  let textTotal = 0;
+  let htmlCount = 0;
+  const unsupportedExts = new Set();
+  const forbiddenApiHits = new Set();
+  let hasEsModuleSyntax = false;
+  let hasDynamicExecOrWasm = false;
+
+  const forbiddenPatterns = [
+    ["fetch()", /\bfetch\s*\(/],
+    ["XMLHttpRequest", /\bXMLHttpRequest\b/],
+    ["WebSocket", /\bnew\s+WebSocket\s*\(/],
+    ["EventSource", /\bnew\s+EventSource\s*\(/],
+    ["RTCPeerConnection", /\bnew\s+RTCPeerConnection\s*\(/],
+    ["Web Worker", /\bnew\s+(?:Shared)?Worker\s*\(/],
+    ["Service Worker", /\bnavigator\.serviceWorker\b/],
+    ["Geolocation", /\bnavigator\.geolocation\b/],
+    ["Clipboard API", /\bnavigator\.clipboard\b|document\.execCommand\s*\(\s*["'](?:copy|cut|paste)["']/],
+    ["window.open/prompt", /\bwindow\.(?:open|prompt)\s*\(/],
+    ["requestFullscreen", /\b(?:webkit)?requestFullscreen\b/i]
+  ];
+
+  for (const f of finalFiles) {
+    unpackedTotal += f.size;
+    const ext = path.extname(f.relPath).toLowerCase();
+    if (ext === ".html") htmlCount += 1;
+    if (ext && !XHS_ALLOWED_EXTS.has(ext)) {
+      unsupportedExts.add(ext);
+    }
+    if (f.size > XHS_SINGLE_FILE_LIMIT) {
+      errors.push(`${f.relPath} 体积 ${(f.size / XHS_MIB).toFixed(2)} MiB，超过小红书单文件 10 MiB 上限`);
+    }
+    if (XHS_TEXT_EXTS.has(ext)) {
+      textTotal += f.size;
+      if (f.size > XHS_TEXT_FILE_WARNING) {
+        warnings.push(`${f.relPath} 文本体积 ${(f.size / XHS_MIB).toFixed(2)} MiB（> 2 MiB），请检查首屏解析与内存开销。`);
+      }
+    }
+    if ((ext === ".js" || ext === ".html") && f.size <= 3 * XHS_MIB) {
+      const rawContent = fs.readFileSync(f.absPath, "utf8");
+      const code = ext === ".js" ? stripJsComments(rawContent) : rawContent;
+      if (ext === ".js") {
+        if (/\bimport\s+(?:[\w*{]|["'])|\bexport\s+(?:default|const|let|var|function|class|\{)/.test(code)) {
+          hasEsModuleSyntax = true;
+        }
+        if (/\beval\s*\(|\bnew\s+Function\s*\(|\bWebAssembly\b/.test(code)) {
+          hasDynamicExecOrWasm = true;
+        }
+        for (const [label, regex] of forbiddenPatterns) {
+          if (regex.test(code)) forbiddenApiHits.add(label);
+        }
+      }
+      // Track Xiaohongshu SDK capabilities for pre-preview graded guidance
+      if (/\bxhs\.miniTool\.rewardAuthor\b/.test(code)) {
+        sdkUsage.rewardAuthor = "used";
+        sdkEvidence.rewardAuthor.push(f.relPath);
+      } else if (sdkUsage.rewardAuthor === "unused" && /\bxhs\.miniTool\s*\[/.test(code)) {
+        sdkUsage.rewardAuthor = "unknown";
+      }
+      if (/\bxhs\.AI\.createModel\b/.test(code)) {
+        sdkUsage.ai_chat = "used";
+        sdkEvidence.ai_chat.push(f.relPath);
+      } else if (sdkUsage.ai_chat === "unused" && /\bxhs\.AI\s*\[/.test(code)) {
+        sdkUsage.ai_chat = "unknown";
+      }
+      if (/\bxhs\.miniTool\.(?:submitScore|getRankList|getMyRank)\b/.test(code)) {
+        sdkUsage.apiCloudStore = "used";
+        sdkEvidence.apiCloudStore.push(f.relPath);
+      } else if (sdkUsage.apiCloudStore === "unused" && /\bxhs\.miniTool\s*\[/.test(code)) {
+        sdkUsage.apiCloudStore = "unknown";
+      }
+    }
+  }
+
+  if (unpackedTotal > XHS_UNPACKED_HARD_LIMIT) {
+    errors.push(`解压后总体积 ${(unpackedTotal / XHS_MIB).toFixed(2)} MiB，超过小红书 30 MiB 硬性上限`);
+  }
+  if (textTotal > XHS_TEXT_TOTAL_WARNING) {
+    warnings.push(`HTML/CSS/JS/JSON 文本总体积 ${(textTotal / XHS_MIB).toFixed(2)} MiB（> 5 MiB），请避免在包内塞入大型静态数据库或长 Base64。`);
+  }
+  if (htmlCount > 1) {
+    warnings.push(`检测到 ${htmlCount} 个 .html 文件，小红书小工具建议单页应用（仅保留根目录 index.html）。`);
+  }
+  if (unsupportedExts.size > 0) {
+    warnings.push(`包内包含非常规扩展名（${Array.from(unsupportedExts).join(", ")}），请确认符合小红书小工具文件类型规范。`);
+  }
+  if (hasEsModuleSyntax) {
+    warnings.push("JS 代码中检测到 ES Module import/export 语法，小红书离线容器要求经典脚本格式。");
+  }
+  if (hasDynamicExecOrWasm) {
+    warnings.push("JS 代码中检测到 eval / new Function / WebAssembly，小红书容器 CSP 禁止动态代码执行与 WASM。");
+  }
+  if (forbiddenApiHits.size > 0) {
+    warnings.push(`检测到小红书离线容器受限 Web API：${Array.from(forbiddenApiHits).join("、")}，真机运行可能被拦截或报错。`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    fileCount: finalFiles.length,
+    unpackedBytes: unpackedTotal,
+    textBytes: textTotal,
+    autoFixes,
+    errors,
+    warnings,
+    sdkUsage,
+    sdkEvidence
+  };
+}
+
+export function parseRedappOutput(stdout = "", stderr = "") {
+  const combined = `${stdout || ""}\n${stderr || ""}`;
+  const lines = combined.split(/\r?\n/);
+  const prompts = [];
+  const results = [];
+  let lastProgress = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith("PROMPT:")) {
+      try { prompts.push(JSON.parse(line.slice("PROMPT:".length))); } catch { /* ignore */ }
+    } else if (line.startsWith("RESULT_JSON:")) {
+      try { results.push(JSON.parse(line.slice("RESULT_JSON:".length))); } catch { /* ignore */ }
+    } else if (line.startsWith("UPLOAD_PROGRESS:")) {
+      const n = Number(line.slice("UPLOAD_PROGRESS:".length).trim());
+      if (Number.isFinite(n)) lastProgress = n;
+    }
+  }
+  return {
+    result: results.length > 0 ? results[results.length - 1] : null,
+    results,
+    prompts,
+    lastProgress
+  };
+}
+
+export function validateRedappHelpText(helpText) {
+  const text = String(helpText || "");
+  const missing = REDAPP_REQUIRED_HELP_TOKENS.filter((token) => !text.includes(token));
+  return { ok: missing.length === 0, missing };
+}
+
+function buildRedappEnvArgs(platCfg = {}) {
+  const envName = String(platCfg.env || process.env.REDAPP_ENV || "prod").trim().toLowerCase();
+  if (envName !== "prod" && envName !== "beta") {
+    throw new Error(`小红书 --env 仅支持 prod 或 beta，当前值：${envName}`);
+  }
+  const envArgs = envName === "beta" ? ["--env", "beta"] : [];
+  const apiBase = platCfg.apiBase ? String(platCfg.apiBase).trim() : "";
+  const apiBaseArgs = apiBase ? ["--api-base", apiBase] : [];
+  return { envName, envArgs, apiBase, apiBaseArgs };
+}
+
+function resolveRedappSource(platCfg = {}) {
+  return String(platCfg.source || process.env.REDAPP_SOURCE || "thirdAgent").trim() || "thirdAgent";
+}
+
+function buildXiaohongshuGuidance(audit, configData = null, platCfg = {}) {
+  const lines = [];
+  const cfg = configData?.configs || {};
+  const canSetPaid = cfg.canSetPaid === "true";
+  const canSetReward = cfg.canSetReward === "true";
+  const selectable = Array.isArray(configData?.advancedAbilityOptions)
+    ? configData.advancedAbilityOptions.filter((o) => o && o.showOption === true)
+    : [];
+  const selectableCodes = new Set(selectable.map((o) => o.code));
+
+  // 1. Paid setting is always strong-reminded on line 1
+  if (platCfg.paySetting?.payMode === 1) {
+    lines.push(`【付费设置】当前配置为付费 ${platCfg.paySetting.price} 元${canSetPaid ? `（允许区间 ${cfg.minPrice || "?"}-${cfg.maxPrice || "?"} 元）` : "（注意：当前账号配置未开放付费）"}。`);
+  } else if (canSetPaid) {
+    lines.push(`【付费设置】请确认本次免费还是付费（默认免费；如付费可在 platforms.xiaohongshu-widget.paySetting 配置 ${cfg.minPrice || "0.1"}-${cfg.maxPrice || "100"} 元）。`);
+  } else {
+    lines.push("【付费设置】默认免费（当前配置未开放付费或尚未拉取价格区间）。");
+  }
+
+  // 2. Strong reminders for used / unknown SDK capabilities
+  const unusedAvailable = [];
+  if (audit.sdkUsage.apiCloudStore === "used") {
+    const locs = (audit.sdkEvidence.apiCloudStore || []).join(", ") || "代码包";
+    lines.push(`【排行榜】检测到 ${locs} 调用了排行榜 SDK（submitScore/getRankList/getMyRank），未开启可能导致成绩无法上榜；开启排行榜将自动勾选「用户头像和昵称」权限（apiCloudStore）。`);
+  } else if (audit.sdkUsage.apiCloudStore === "unknown") {
+    lines.push("【排行榜】代码中存在动态调用 xhs.miniTool[...]，无法自动确认是否使用排行榜，请在送审前人工核对。");
+  } else if (selectableCodes.has("apiCloudStore")) {
+    unusedAvailable.push("排行榜");
+  }
+
+  if (audit.sdkUsage.ai_chat === "used") {
+    const locs = (audit.sdkEvidence.ai_chat || []).join(", ") || "代码包";
+    lines.push(`【AI 对话】检测到 ${locs} 调用了 xhs.AI.createModel()，未开启 ai_chat 能力可能导致平台对话不可用。`);
+  } else if (audit.sdkUsage.ai_chat === "unknown") {
+    lines.push("【AI 对话】代码中存在动态调用 xhs.AI[...]，无法自动确认是否使用 AI 对话，请人工核对。");
+  } else if (selectableCodes.has("ai_chat")) {
+    unusedAvailable.push("AI 对话");
+  }
+
+  if (audit.sdkUsage.rewardAuthor === "used") {
+    const locs = (audit.sdkEvidence.rewardAuthor || []).join(", ") || "代码包";
+    lines.push(`【赞赏】检测到 ${locs} 调用了 xhs.miniTool.rewardAuthor()，未开启赞赏可能导致无法调起赞赏面板。`);
+  } else if (audit.sdkUsage.rewardAuthor === "unknown") {
+    lines.push("【赞赏】代码中存在动态调用 xhs.miniTool[...]，无法自动确认是否使用赞赏，请人工核对。");
+  } else if (canSetReward) {
+    unusedAvailable.push("赞赏");
+  }
+
+  if (unusedAvailable.length > 0) {
+    lines.push(`可选高级功能：${unusedAvailable.join("、")}（代码未调用，按需在 publish.config.json 配置即可）。`);
+  }
+  return lines;
+}
+
+function runRedappTwoPhaseWrite(binPath, baseArgs, { confirmExtraArgs = [], cwd = process.cwd(), timeoutMs = 180000 } = {}) {
+  const dryRes = runCommandSafe(binPath, [...baseArgs, "--dry-run", "--agent"], { cwd, timeoutMs });
+  const dryParsed = parseRedappOutput(dryRes.stdout, dryRes.stderr);
+  if (dryRes.exitCode !== 0 || dryParsed.result?.status !== "dry_run" || !dryParsed.result?.plan?.planHash) {
+    return {
+      ok: false,
+      phase: "dry-run",
+      outcomeUnknown: false,
+      dryRunPlan: dryParsed.result?.plan || null,
+      res: dryRes,
+      parsed: dryParsed
+    };
+  }
+  const plan = dryParsed.result.plan;
+  const confirmRes = runCommandSafe(
+    binPath,
+    [...baseArgs, "--confirm", plan.planHash, ...confirmExtraArgs, "--agent"],
+    { cwd, timeoutMs }
+  );
+  const confirmParsed = parseRedappOutput(confirmRes.stdout, confirmRes.stderr);
+  const outcomeUnknown = confirmParsed.result?.code === "OUTCOME_UNKNOWN";
+  const ok =
+    confirmRes.exitCode === 0 &&
+    !outcomeUnknown &&
+    (confirmParsed.result?.status === "ok" || confirmParsed.result?.status === "submitted");
+  return {
+    ok,
+    phase: "confirm",
+    outcomeUnknown,
+    dryRunPlan: plan,
+    res: confirmRes,
+    parsed: confirmParsed
+  };
+}
+
+function readXhsSession(sessionPath) {
+  if (!fs.existsSync(sessionPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(sessionPath, "utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    return null;
+  }
+}
+
+function writeXhsSessionAtomic(sessionPath, data) {
+  const dir = path.dirname(sessionPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `.xhs-session.${process.pid}.${Date.now()}.tmp`);
+  const payload = { ...data, updatedAt: new Date().toISOString() };
+  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, sessionPath);
+  return sessionPath;
+}
+
+function downloadUrlBuffer(url, redirects = 5) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { timeout: 30000 }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
+        res.resume();
+        const nextUrl = new URL(res.headers.location, url).toString();
+        downloadUrlBuffer(nextUrl, redirects - 1).then(resolve, reject);
+        return;
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume();
+        reject(new Error(`下载失败 HTTP ${res.statusCode}: ${url}`));
+        return;
+      }
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve(Buffer.concat(chunks)));
+    });
+    req.on("timeout", () => req.destroy(new Error(`下载超时（30s）：${url}`)));
+    req.on("error", reject);
+  });
+}
+
+function dirsContentEqual(dirA, dirB) {
+  if (!fs.existsSync(dirA) || !fs.existsSync(dirB)) return false;
+  const filesA = collectFiles(dirA);
+  const filesB = collectFiles(dirB);
+  if (filesA.length !== filesB.length) return false;
+  for (let i = 0; i < filesA.length; i += 1) {
+    if (filesA[i].relPath !== filesB[i].relPath) return false;
+    if (filesA[i].size !== filesB[i].size) return false;
+    const bufA = fs.readFileSync(filesA[i].absPath);
+    const bufB = fs.readFileSync(filesB[i].absPath);
+    if (!bufA.equals(bufB)) return false;
+  }
+  return true;
+}
+
+function installSkillDirWithBackup(sourceDir, targetBaseDir, skillName) {
+  const destDir = path.join(targetBaseDir, skillName);
+  fs.mkdirSync(targetBaseDir, { recursive: true });
+  if (fs.existsSync(destDir)) {
+    if (dirsContentEqual(sourceDir, destDir)) {
+      return { skillName, destDir, status: "skipped_identical", backupPath: null };
+    }
+    const backupRoot = path.join(os.homedir(), ".skillhub-upload", "skill-backups");
+    fs.mkdirSync(backupRoot, { recursive: true });
+    const backupPath = path.join(backupRoot, `${skillName}-${Date.now()}`);
+    fs.cpSync(destDir, backupPath, { recursive: true });
+    fs.rmSync(destDir, { recursive: true, force: true });
+    fs.cpSync(sourceDir, destDir, { recursive: true });
+    return { skillName, destDir, status: "updated", backupPath };
+  }
+  fs.cpSync(sourceDir, destDir, { recursive: true });
+  return { skillName, destDir, status: "installed", backupPath: null };
+}
+
+async function syncXiaohongshuCompanionSkills(platform, redappBinPath, { targetDir = null } = {}) {
+  const targets = targetDir
+    ? [path.resolve(targetDir)]
+    : [
+        path.join(os.homedir(), ".agents", "skills"),
+        ...(fs.existsSync(path.join(os.homedir(), ".claude")) ? [path.join(os.homedir(), ".claude", "skills")] : [])
+      ];
+  const results = [];
+  const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), "xhs-skills-"));
+
+  try {
+    // 1. Install redapp-cli from installed redskillhub-upload package first, falling back to official URL
+    let redappSkillSrc = null;
+    if (redappBinPath && fs.existsSync(redappBinPath)) {
+      try {
+        const realBin = fs.realpathSync(redappBinPath);
+        const candidate = path.resolve(path.dirname(realBin), "..", "..", "skills", "redapp-cli");
+        if (fs.existsSync(path.join(candidate, "SKILL.md"))) {
+          redappSkillSrc = candidate;
+        }
+      } catch { /* ignore */ }
+    }
+    if (!redappSkillSrc && platform?.cli?.officialSkillUrls?.["redapp-cli"]) {
+      try {
+        const buf = await downloadUrlBuffer(platform.cli.officialSkillUrls["redapp-cli"]);
+        const extractDir = path.join(tmpStage, "redapp-extract");
+        extractZipSafe(buf, extractDir);
+        const candidate = path.join(extractDir, "redapp-cli");
+        if (fs.existsSync(path.join(candidate, "SKILL.md"))) {
+          redappSkillSrc = candidate;
+        }
+      } catch (err) {
+        results.push({ skillName: "redapp-cli", status: "download_failed", error: err.message });
+      }
+    }
+    if (redappSkillSrc) {
+      for (const base of targets) {
+        results.push(installSkillDirWithBackup(redappSkillSrc, base, "redapp-cli"));
+      }
+    }
+
+    // 2. Install minitool-zip-builder from official URL (optional, non-fatal if offline)
+    const minitoolUrl = platform?.cli?.officialSkillUrls?.["minitool-zip-builder"];
+    if (minitoolUrl) {
+      try {
+        const buf = await downloadUrlBuffer(minitoolUrl);
+        const extractDir = path.join(tmpStage, "minitool-extract");
+        extractZipSafe(buf, extractDir);
+        const candidate = path.join(extractDir, "minitool-zip-builder");
+        if (fs.existsSync(path.join(candidate, "SKILL.md"))) {
+          for (const base of targets) {
+            results.push(installSkillDirWithBackup(candidate, base, "minitool-zip-builder"));
+          }
+        }
+      } catch (err) {
+        results.push({ skillName: "minitool-zip-builder", status: "download_skipped", error: err.message });
+      }
+    }
+  } finally {
+    try { fs.rmSync(tmpStage, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+  return results;
+}
+
+function runRedappLoginInteractive(binPath, envArgs = [], { timeoutMs = 300000, streamPromptToStderr = true } = {}) {
+  return new Promise((resolve) => {
+    const isWin = process.platform === "win32";
+    const ext = path.extname(binPath).toLowerCase();
+    const useShell = isWin && (ext === ".cmd" || ext === ".bat");
+    const args = ["login", ...envArgs, "--agent"];
+    const child = spawn(binPath, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      shell: useShell
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let lineBuf = "";
+    let settled = false;
+    const prompts = [];
+
+    const finish = (exitCode, error = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const parsed = parseRedappOutput(stdout, stderr);
+      resolve({
+        exitCode: typeof exitCode === "number" ? exitCode : -1,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+        error,
+        prompts: prompts.length > 0 ? prompts : parsed.prompts,
+        result: parsed.result
+      });
+    };
+
+    const timer = setTimeout(() => {
+      try { child.kill("SIGTERM"); } catch { /* ignore */ }
+      finish(-1, `小红书登录等待超时（${Math.round(timeoutMs / 1000)}s），可重新运行恢复轮询或运行 redapp login --cancel --agent 取消`);
+    }, timeoutMs);
+
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      lineBuf += chunk;
+      const parts = lineBuf.split(/\r?\n/);
+      lineBuf = parts.pop() || "";
+      for (const raw of parts) {
+        const line = raw.trim();
+        if (line.startsWith("PROMPT:")) {
+          try {
+            const p = JSON.parse(line.slice("PROMPT:".length));
+            prompts.push(p);
+            if (streamPromptToStderr) {
+              process.stderr.write(
+                `\n[小红书登录授权] 请用小红书 App 扫描二维码：${p.qrCodePath || "(无本地图片)"}\n` +
+                `若无法扫码，请在手机浏览器打开：${p.authorizeH5Url || p.authorizeUrl || "(无链接)"}\n` +
+                `授权码：${p.userCode || "(无)"}（有效约 ${Math.max(1, Math.ceil(Number(p.expiresInSeconds || 600) / 60))} 分钟）\n\n`
+              );
+            }
+          } catch { /* ignore */ }
+        }
+      }
+    });
+
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", (err) => finish(-1, err.message));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+// ============================================================================
 // Environment, Binary Resolution & Auto-Setup
 // ============================================================================
 
@@ -264,7 +1107,11 @@ function checkCompanionSkill(skillName) {
   const candidates = [
     path.join(os.homedir(), ".agents", "skills", skillName, "SKILL.md"),
     path.join(os.homedir(), ".claude", "skills", skillName, "SKILL.md"),
-    path.join(process.cwd(), ".agents", "skills", skillName, "SKILL.md")
+    path.join(os.homedir(), ".codex", "skills", skillName, "SKILL.md"),
+    path.join(process.cwd(), ".agents", "skills", skillName, "SKILL.md"),
+    path.join(process.cwd(), ".claude", "skills", skillName, "SKILL.md"),
+    path.join(process.cwd(), ".codex", "skills", skillName, "SKILL.md"),
+    path.join(process.cwd(), ".skill", skillName, "SKILL.md")
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
@@ -425,6 +1272,8 @@ function inspectProject(projectDir, config = {}) {
   let hasDySdk = false;
   let hasCrazyGamesSdk = false;
   let hasTelegramSdk = false;
+  let hasXhsSdk = false;
+  let hasInlineScript = false;
   let hasFeedDetailSplit = false;
   let coverCandidate = null;
   let hasWebpCover = false;
@@ -504,6 +1353,10 @@ function inspectProject(projectDir, config = {}) {
       if (/\bdy\.deferFeedReady\b|\bdy\.onLifecycleChange\b/.test(content)) hasDySdk = true;
       if (/CrazyGames|crazygames-sdk/i.test(content)) hasCrazyGamesSdk = true;
       if (/telegram-web-app\.js|Telegram\.WebApp/i.test(content)) hasTelegramSdk = true;
+      if (/\bxhs\.(?:miniTool|AI)\b/.test(content)) hasXhsSdk = true;
+      if ((lower === "index.html" || lower === "dist/index.html") && /<script(?![^>]*\bsrc\s*=)(?![^>]*\btype\s*=\s*["']?(?:application\/json|importmap|x-shader|text\/template))[^>]*>[\s\S]*?\S[\s\S]*?<\/script>/i.test(content)) {
+        hasInlineScript = true;
+      }
     }
   }
 
@@ -563,6 +1416,8 @@ function inspectProject(projectDir, config = {}) {
       hasDySdk,
       hasCrazyGamesSdk,
       hasTelegramSdk,
+      hasXhsSdk,
+      hasInlineScript,
       hasFeedDetailSplit,
       externalUrlCount: externalUrls.size,
       externalUrlSamples: Array.from(externalUrls).slice(0, 8)
@@ -761,6 +1616,48 @@ function probePlatformAuth(platform, binPath, cache) {
     return { status: "not_logged_in", loggedIn: false, detail: "未登录（运行 `butler login` 或设置 BUTLER_API_KEY）" };
   }
 
+  if (platform.id === "xiaohongshu-widget") {
+    const { envArgs } = buildRedappEnvArgs();
+    const helpRes = runCommandSafe(binPath, ["--help", ...envArgs, "--agent"], { timeoutMs: 15000 });
+    const proto = validateRedappHelpText(`${helpRes.stdout}\n${helpRes.stderr}`);
+    if (helpRes.exitCode !== 0 || !proto.ok) {
+      return {
+        status: "protocol_incompatible",
+        loggedIn: false,
+        detail: `redapp 命令协议不兼容（缺少：${proto.missing.join(", ")}），请升级 redskillhub-upload`
+      };
+    }
+    const res = runCommandSafe(binPath, ["whoami", ...envArgs, "--agent"], { timeoutMs: 15000 });
+    const parsed = parseRedappOutput(res.stdout, res.stderr);
+    const creds = parsed.result?.credentials;
+    if (res.exitCode === 0 && creds?.loggedIn) {
+      const refExp = Number(creds.refreshExpireTimeMs || 0);
+      if (Number.isFinite(refExp) && refExp > 0 && refExp <= Date.now()) {
+        return {
+          status: "not_logged_in",
+          loggedIn: false,
+          detail: "登录凭证已过期（运行 `redapp login --agent` 或 `node publish.mjs login --platforms xiaohongshu-widget`）"
+        };
+      }
+      const account = creds.userId
+        ? `user:${creds.userId}`
+        : (creds.openId ? `openId:${String(creds.openId).slice(0, 10)}…` : "已登录小红书创作者账号");
+      return {
+        status: "logged_in",
+        loggedIn: true,
+        account,
+        openId: creds.openId || null,
+        userId: creds.userId || null,
+        scope: creds.scope || null
+      };
+    }
+    return {
+      status: "not_logged_in",
+      loggedIn: false,
+      detail: "未登录（运行 `redapp login --agent` 或 `node publish.mjs login --platforms xiaohongshu-widget`）"
+    };
+  }
+
   return { status: "web_portal", loggedIn: null, detail: "网页后台登录" };
 }
 
@@ -783,6 +1680,9 @@ function runDoctor(registry, platforms, { checkAuth = false } = {}) {
     }
 
     const companionSkillPath = checkCompanionSkill(p.companionSkill);
+    const companionSkillsStatus = Array.isArray(p.companionSkills)
+      ? p.companionSkills.map((name) => ({ name, path: checkCompanionSkill(name) }))
+      : (p.companionSkill ? [{ name: p.companionSkill, path: companionSkillPath }] : []);
 
     let readiness = "ready";
     const missing = [];
@@ -825,6 +1725,7 @@ function runDoctor(registry, platforms, { checkAuth = false } = {}) {
       primaryCli: p.cli?.primary ? { name: p.cli.primary, resolvedPath: primaryBin } : null,
       uploadCli: p.cli?.uploadBin ? { name: p.cli.uploadBin, resolvedPath: uploadBin } : null,
       companionSkill: p.companionSkill ? { name: p.companionSkill, path: companionSkillPath } : null,
+      companionSkills: companionSkillsStatus,
       envStatus,
       missing,
       authCommand: p.cli?.authCommand || null,
@@ -844,7 +1745,7 @@ function runDoctor(registry, platforms, { checkAuth = false } = {}) {
   };
 }
 
-function runLoginHelper(registry, platforms, { dryRun = false } = {}) {
+async function runLoginHelper(registry, platforms, { dryRun = false } = {}) {
   const doctor = runDoctor(registry, platforms, { checkAuth: true });
   const seenBin = new Set();
   const actions = [];
@@ -884,9 +1785,26 @@ function runLoginHelper(registry, platforms, { dryRun = false } = {}) {
     else if (item.id === "douyin-xiaozhan") loginArgs = ["login", "--json"];
     else if (item.id === "douyin-interest-card") loginArgs = ["login", "--platform", "creator", "--json"];
     else if (item.id === "itch-io") loginArgs = ["login"];
+    else if (item.id === "xiaohongshu-widget") {
+      const { envArgs } = buildRedappEnvArgs();
+      loginArgs = ["login", ...envArgs, "--agent"];
+    }
 
     if (dryRun) {
       actions.push({ platformId: item.id, name: item.name, status: "planned_login", command: `${item.uploadCli?.name || binPath} ${loginArgs.join(" ")}` });
+    } else if (item.id === "xiaohongshu-widget") {
+      const { envArgs } = buildRedappEnvArgs();
+      const res = await runRedappLoginInteractive(binPath, envArgs, { timeoutMs: 300000, streamPromptToStderr: true });
+      const ok = res.exitCode === 0 && res.result?.status === "ok" && Boolean(res.result?.credentials?.loggedIn);
+      actions.push({
+        platformId: item.id,
+        name: item.name,
+        status: ok ? "logged_in" : "failed",
+        exitCode: res.exitCode,
+        prompts: res.prompts,
+        result: res.result,
+        error: res.error || res.result?.message || null
+      });
     } else {
       const res = runCommandSafe(binPath, loginArgs, { timeoutMs: 30000 });
       actions.push({
@@ -914,8 +1832,8 @@ function appendPublishHistory(outDir, report, config) {
   }
 
   const platformsSummary = report.results.map((r) => {
-    let previewUrl = null;
-    if (r.platformId === "bilibili-toy" && r.commandResult?.stdout) {
+    let previewUrl = r.previewUrl || null;
+    if (!previewUrl && r.platformId === "bilibili-toy" && r.commandResult?.stdout) {
       try { previewUrl = JSON.parse(r.commandResult.stdout).preview_url || null; } catch { /* ignore */ }
     }
     return {
@@ -923,7 +1841,9 @@ function appendPublishHistory(outDir, report, config) {
       name: r.name,
       tier: r.tier,
       status: r.status,
+      appId: r.appId || null,
       previewUrl,
+      qrCodePath: r.qrCodePath || null,
       zipPath: r.artifact?.zipPath || null,
       zipSha256: r.artifact?.sha256 || null,
       nextAction: r.nextAction || r.reason || null
@@ -1006,7 +1926,7 @@ function readPublishStatus(targetDir, { live = false } = {}) {
   };
 }
 
-function runSetup(registry, platforms, { executeYes }) {
+async function runSetup(registry, platforms, { executeYes }) {
   const before = runDoctor(registry, platforms);
   const seenInstallCmds = new Set();
   const actions = [];
@@ -1054,14 +1974,32 @@ function runSetup(registry, platforms, { executeYes }) {
       });
     } else {
       const res = runOfficialInstaller(item.installHint);
-      actions.push({
+      const action = {
         platformId: item.id,
         name: item.name,
         status: res.exitCode === 0 ? "installed" : "install_failed",
         installCmd: item.installHint,
         authCommand: item.authCommand,
         result: res
-      });
+      };
+      if (item.id === "xiaohongshu-widget" && res.exitCode === 0) {
+        const platDef = registry.platforms.find((p) => p.id === "xiaohongshu-widget");
+        const redappBin = resolveBinary("redapp", platDef?.cli?.windowsFallbackPath, platDef?.cli?.unixFallbackPath);
+        if (!redappBin) {
+          action.status = "install_failed";
+          action.protocolCheck = { ok: false, error: "安装完成但未在 PATH 中找到 redapp 可执行文件" };
+        } else {
+          const helpRes = runCommandSafe(redappBin, ["--help", "--agent"], { timeoutMs: 15000 });
+          const proto = validateRedappHelpText(`${helpRes.stdout}\n${helpRes.stderr}`);
+          action.protocolCheck = { ok: helpRes.exitCode === 0 && proto.ok, missing: proto.missing, resolvedPath: redappBin };
+          if (!action.protocolCheck.ok) {
+            action.status = "install_failed";
+          } else {
+            action.companionSkillsSync = await syncXiaohongshuCompanionSkills(platDef, redappBin);
+          }
+        }
+      }
+      actions.push(action);
     }
   }
 
@@ -1206,10 +2144,14 @@ function writeLaunchpadHtml(outDir, report, config) {
         ${note ? `<p class="note">${escapeHtml(note)}</p>` : ""}
         ${zipPath ? `<div class="meta-line"><span>产物包：</span><code>${escapeHtml(zipPath)}</code></div>` : ""}
         ${r.artifact?.sha256 ? `<div class="meta-line"><span>SHA-256：</span><code>${escapeHtml(r.artifact.sha256.slice(0, 16))}…</code> (${(r.artifact.zipBytes / 1024).toFixed(1)} KB)</div>` : ""}
+        ${r.previewUrl ? `<div class="meta-line"><span>预览链接：</span><a href="${escapeHtml(r.previewUrl)}" target="_blank" rel="noopener">${escapeHtml(r.previewUrl)}</a></div>` : ""}
+        ${r.qrCodePath ? `<div class="meta-line"><span>预览二维码：</span><code>${escapeHtml(r.qrCodePath)}</code></div>` : ""}
         ${warns.length > 0 ? `<ul class="warns">${warns.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}
         <div class="actions">
           ${portalUrl ? `<a class="btn primary" href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener">打开官方发布后台</a>` : ""}
           ${r.platformId === "233-leyuan" && r.guidePath ? `<a class="btn" href="./233-leyuan/UPLOAD_CHECKLIST.md">查看 233 CLI 发布指引</a>` : ""}
+          ${r.previewUrl ? `<a class="btn" href="${escapeHtml(r.previewUrl)}" target="_blank" rel="noopener">打开预览链接</a>` : ""}
+          ${r.qrCodePath ? `<button class="btn" data-copy="${escapeHtml(r.qrCodePath)}">复制二维码路径</button>` : ""}
           ${zipPath ? `<button class="btn" data-copy="${escapeHtml(zipPath)}">复制 ZIP 路径</button>` : ""}
           <button class="btn" data-copy="${escapeHtml(title)}">复制标题</button>
           <button class="btn" data-copy="${escapeHtml(summary)}">复制简介</button>
@@ -1305,7 +2247,7 @@ document.querySelectorAll('[data-copy]').forEach(btn => {
 // Per-Platform Execution
 // ============================================================================
 
-async function executeForPlatform(platform, { inspection, config, outRoot, mode, execute, confirmSubmit }) {
+async function executeForPlatform(platform, { inspection, config, outRoot, mode, execute, confirmSubmit, previewConfirmedFlag = false }) {
   const platOutDir = path.join(outRoot, platform.id);
   const platCfg = (config.platforms && config.platforms[platform.id]) || {};
   const extraExcludes = new Set(Array.isArray(config.exclude) ? config.exclude : []);
@@ -1380,6 +2322,619 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
         : inspection.effectiveRoot;
     return createZipFromDir(sourceRoot, zipTarget, { extraExcludes, skipAbsDir: outRoot });
   };
+
+  // Tier A: Xiaohongshu Minitool (redapp CLI + minitool-zip-builder CSP audit & auto-externalize)
+  if (platform.id === "xiaohongshu-widget") {
+    const sourceRoot =
+      inspection.detectedKind === "h5-web" && inspection.entryFile === "dist/index.html" && !config.entryDir
+        ? path.join(inspection.effectiveRoot, "dist")
+        : inspection.effectiveRoot;
+    const autoExternalize = platCfg.autoExternalizeScripts !== false;
+    const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), "xhs-stage-"));
+    let audit;
+    let zipInfo;
+    try {
+      audit = stageAndAuditXiaohongshuBundle(sourceRoot, tmpStage, {
+        extraExcludes,
+        skipAbsDir: outRoot,
+        autoExternalizeScripts: autoExternalize
+      });
+      const zipTarget = path.join(platOutDir, `${gameSlug}-${platform.id}.zip`);
+      zipInfo = createZipFromDir(tmpStage, zipTarget);
+    } finally {
+      try { fs.rmSync(tmpStage, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+
+    const xhsWarnings = [...warnings, ...audit.warnings];
+    const xhsErrors = [...audit.errors];
+    if (zipInfo.zipBytes > XHS_ZIP_HARD_LIMIT) {
+      xhsErrors.push(`ZIP 压缩包体积 ${(zipInfo.zipBytes / XHS_MIB).toFixed(2)} MiB，超过小红书 10 MiB 硬性上限。`);
+    } else if (zipInfo.zipBytes > XHS_ZIP_RECOMMENDED_LIMIT) {
+      xhsWarnings.push(`ZIP 压缩包体积 ${(zipInfo.zipBytes / XHS_MIB).toFixed(2)} MiB，超过小红书推荐的 2 MiB 首屏体验目标。`);
+    }
+
+    const guidePath = writeUploadChecklist(platform, platOutDir, inspection, config, zipInfo, xhsWarnings);
+    const binPath = resolveBinary(
+      platform.cli.uploadBin || platform.cli.primary,
+      platform.cli.windowsFallbackPath,
+      platform.cli.unixFallbackPath
+    );
+    const installCmd =
+      (process.platform === "win32" ? platform.cli.installHintWindows : platform.cli.installHintUnix) ||
+      platform.cli.installHint;
+    const { envName, envArgs, apiBase, apiBaseArgs } = buildRedappEnvArgs(platCfg);
+    const source = resolveRedappSource(platCfg);
+    const manifestPath = path.join(platOutDir, "manifest.json");
+    const sessionPath = path.join(platOutDir, "xhs-session.json");
+
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          platformId: platform.id,
+          name: platform.name,
+          cliBinary: platform.cli.uploadBin || platform.cli.primary,
+          resolvedBinary: binPath,
+          installCmd,
+          authCommand: platform.cli.authCommand,
+          companionSkills: platform.companionSkills || [platform.companionSkill].filter(Boolean),
+          context: { env: envName, apiBase: apiBase || null, source },
+          artifact: zipInfo,
+          guidePath,
+          xhsAudit: {
+            ok: xhsErrors.length === 0,
+            autoFixes: audit.autoFixes,
+            sdkUsage: audit.sdkUsage,
+            errors: xhsErrors,
+            warnings: audit.warnings
+          },
+          warnings: xhsWarnings,
+          generatedAt: new Date().toISOString()
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    if (xhsErrors.length > 0) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "failed",
+        artifact: zipInfo,
+        guidePath,
+        manifestPath,
+        xhsAudit: { ...audit, errors: xhsErrors },
+        warnings: xhsWarnings,
+        reason: xhsErrors.join("；")
+      };
+    }
+
+    if (!binPath) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "needs_cli",
+        artifact: zipInfo,
+        guidePath,
+        manifestPath,
+        xhsAudit: audit,
+        warnings: xhsWarnings,
+        reason: `已按 minitool-zip-builder 规范打好小红书合规 ZIP，但本机未安装官方 CLI：${platform.cli.uploadBin}`,
+        nextAction: `可一键安装：node publish.mjs setup --platforms xiaohongshu-widget --yes（或手动执行：${installCmd}）`
+      };
+    }
+
+    const helpRes = runCommandSafe(binPath, ["--help", ...envArgs, "--agent"], { timeoutMs: 15000 });
+    const proto = validateRedappHelpText(`${helpRes.stdout}\n${helpRes.stderr}`);
+    if (helpRes.exitCode !== 0 || !proto.ok) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "failed",
+        artifact: zipInfo,
+        guidePath,
+        manifestPath,
+        warnings: xhsWarnings,
+        reason: `本机 redapp 命令协议不兼容（缺少：${proto.missing.join(", ")}），请升级 redskillhub-upload。`
+      };
+    }
+
+    if (!execute) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "ready",
+        artifact: zipInfo,
+        guidePath,
+        manifestPath,
+        xhsAudit: audit,
+        warnings: xhsWarnings,
+        resolvedBinary: binPath,
+        nextAction: `redapp CLI 已就绪（${binPath}）。确认后加 --execute 上传代码包并生成小红书真机预览二维码。`
+      };
+    }
+
+    // Live execution: 1) Check login before any dry-run (planHash binds account!)
+    const authInfo = probePlatformAuth(platform, binPath, {});
+    if (!authInfo.loggedIn) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "needs_auth",
+        artifact: zipInfo,
+        guidePath,
+        manifestPath,
+        xhsAudit: audit,
+        warnings: xhsWarnings,
+        reason: authInfo.detail || "未登录小红书创作者账号",
+        nextAction: "请先运行 `node publish.mjs login --platforms xiaohongshu-widget` 或 `redapp login --agent` 扫码授权后重试。"
+      };
+    }
+
+    const steps = [];
+    // 2) Preflight config check
+    const cfgRes = runCommandSafe(
+      binPath,
+      ["config", "--source", source, ...envArgs, ...apiBaseArgs, "--agent"],
+      { cwd: platOutDir, timeoutMs: 30000 }
+    );
+    const cfgParsed = parseRedappOutput(cfgRes.stdout, cfgRes.stderr);
+    steps.push({ step: "config", exitCode: cfgRes.exitCode, result: cfgParsed.result });
+    if (cfgRes.exitCode !== 0 || cfgParsed.result?.status !== "ok") {
+      const code = cfgParsed.result?.code || "";
+      const isAuthErr = code === "AUTH_REQUIRED" || code === "NEED_LOGIN" || cfgRes.exitCode === 2 || cfgRes.exitCode === 3;
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: isAuthErr ? "needs_auth" : "failed",
+        artifact: zipInfo,
+        manifestPath,
+        steps,
+        warnings: xhsWarnings,
+        reason: cfgParsed.result?.message || cfgRes.stderr || cfgRes.stdout || "redapp config 预检失败",
+        nextAction: isAuthErr ? "请重新执行 `redapp login --agent` 并核对小工具接口权限。" : undefined
+      };
+    }
+    const configData = cfgParsed.result.data || {};
+    const xhsGuidance = buildXiaohongshuGuidance(audit, configData, platCfg);
+
+    // 3) Load or reset session bound to (env, apiBase, source, account)
+    const accountId = authInfo.openId || authInfo.userId || authInfo.account || null;
+    const prevSession = readXhsSession(sessionPath);
+    const sameContext =
+      prevSession &&
+      prevSession.context?.env === envName &&
+      (prevSession.context?.apiBase || "") === apiBase &&
+      prevSession.context?.source === source &&
+      prevSession.context?.account === accountId;
+    const session = sameContext
+      ? prevSession
+      : {
+          schemaVersion: 1,
+          projectRoot: inspection.projectDir,
+          context: { env: envName, apiBase: apiBase || null, source, account: accountId },
+          files: { pkg: null, icon: null, cover: null },
+          previewReview: null,
+          appId: platCfg.appId || null,
+          lastVersion: null,
+          lastResult: null
+        };
+
+    const uploadAssetIfNeeded = (role, filePath, uploadType, expectedSha256 = null) => {
+      const absFile = path.resolve(filePath);
+      const sha256 = expectedSha256 || crypto.createHash("sha256").update(fs.readFileSync(absFile)).digest("hex");
+      const cached = session.files?.[role];
+      if (cached && cached.sha256 === sha256 && cached.fileId && (uploadType !== "pkg" || cached.md5)) {
+        steps.push({ step: `upload-${role}-reused`, fileId: cached.fileId, sha256 });
+        return { ok: true, data: cached };
+      }
+      // Note: redapp upload NEVER accepts --source
+      const up = runRedappTwoPhaseWrite(
+        binPath,
+        ["upload", "--file", absFile, "--type", uploadType, ...envArgs, ...apiBaseArgs],
+        { cwd: platOutDir, timeoutMs: 300000 }
+      );
+      steps.push({ step: `upload-${role}`, phase: up.phase, exitCode: up.res.exitCode, result: up.parsed.result });
+      if (!up.ok) {
+        return {
+          ok: false,
+          outcomeUnknown: up.outcomeUnknown,
+          reason: up.parsed.result?.message || up.res.stderr || up.res.stdout || `上传 ${role} 失败`
+        };
+      }
+      const d = up.parsed.result.data;
+      const record = {
+        role,
+        path: absFile,
+        sha256: d.sha256 || sha256,
+        md5: d.md5 || null,
+        fileId: d.fileId,
+        uploadedAt: new Date().toISOString()
+      };
+      session.files[role] = record;
+      writeXhsSessionAtomic(sessionPath, session);
+      return { ok: true, data: record };
+    };
+
+    // 4) Upload (or reuse) ZIP package
+    const pkgUp = uploadAssetIfNeeded("pkg", zipInfo.zipPath, "pkg", zipInfo.sha256);
+    if (!pkgUp.ok) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "failed",
+        artifact: zipInfo,
+        sessionPath,
+        steps,
+        xhsGuidance,
+        warnings: xhsWarnings,
+        reason: pkgUp.outcomeUnknown
+          ? "上传结果未知（OUTCOME_UNKNOWN），已停止自动重试，请核对后重新执行。"
+          : pkgUp.reason
+      };
+    }
+
+    // 5) Optional icon upload for preview (if configured & valid)
+    const rawIconRel = platCfg.icon || (fs.existsSync(path.join(inspection.projectDir, "icon.png")) ? "icon.png" : (fs.existsSync(path.join(inspection.projectDir, "icon.jpg")) ? "icon.jpg" : ""));
+    const resolvedIconPath = rawIconRel ? path.resolve(inspection.projectDir, rawIconRel) : null;
+    let iconFileId = null;
+    if (resolvedIconPath && fs.existsSync(resolvedIconPath)) {
+      const iconCheck = validateXiaohongshuImage(resolvedIconPath, "icon");
+      if (iconCheck.ok) {
+        const iconUp = uploadAssetIfNeeded("icon", resolvedIconPath, "image");
+        if (iconUp.ok) {
+          iconFileId = iconUp.data.fileId;
+        } else if (confirmSubmit) {
+          return {
+            platformId: platform.id,
+            name: platform.name,
+            tier: platform.tier,
+            portalUrl: platform.portalUrl,
+            status: "failed",
+            artifact: zipInfo,
+            sessionPath,
+            steps,
+            xhsGuidance,
+            warnings: xhsWarnings,
+            reason: iconUp.reason
+          };
+        }
+      } else if (!confirmSubmit) {
+        xhsWarnings.push(`图标未通过小红书前置校验（预览阶段已跳过图标）：${iconCheck.errors.join("；")}`);
+      }
+    }
+
+    // 6) Ensure phone QR preview exists for THIS exact pkgSha256 + context
+    const existingPreview = session.previewReview;
+    const targetAppId = platCfg.appId ? String(platCfg.appId).trim() : null;
+    const previewAlreadyExisted = Boolean(
+      existingPreview &&
+      existingPreview.pkgSha256 === zipInfo.sha256 &&
+      (existingPreview.targetAppId || null) === targetAppId &&
+      existingPreview.previewUrl &&
+      existingPreview.qrCodePath &&
+      fs.existsSync(existingPreview.qrCodePath)
+    );
+
+    if (!previewAlreadyExisted) {
+      const previewPayload = {
+        pkgFileId: pkgUp.data.fileId,
+        md5: pkgUp.data.md5
+      };
+      const candidateName = String(platCfg.appName || config.title || inspection.inferredTitle || "").trim();
+      if (candidateName && candidateName.length <= 14) {
+        previewPayload.appName = candidateName;
+      } else if (candidateName.length > 14 && !confirmSubmit) {
+        xhsWarnings.push(`作品名称「${candidateName}」长度 ${candidateName.length}/14 超过小红书 14 字符上限（预览已省略名称；送审前请在 platforms.xiaohongshu-widget.appName 设置 ≤14 字名称）。`);
+      }
+      const ver = String(config.version || "1.0.0").trim();
+      if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(ver)) {
+        previewPayload.version = ver;
+      }
+      if (iconFileId) previewPayload.iconFileId = iconFileId;
+
+      const previewJsonPath = path.join(platOutDir, "preview.json");
+      fs.writeFileSync(previewJsonPath, JSON.stringify(previewPayload, null, 2) + "\n", "utf8");
+      const qrOutPath = path.join(platOutDir, `preview-qr-${zipInfo.sha256.slice(0, 8)}-${Date.now()}.png`);
+      const prevRun = runRedappTwoPhaseWrite(
+        binPath,
+        ["preview", "--source", source, ...envArgs, ...apiBaseArgs, "--file", previewJsonPath],
+        { confirmExtraArgs: ["--qr-out", qrOutPath], cwd: platOutDir, timeoutMs: 120000 }
+      );
+      steps.push({ step: "preview", phase: prevRun.phase, exitCode: prevRun.res.exitCode, result: prevRun.parsed.result });
+      if (!prevRun.ok) {
+        return {
+          platformId: platform.id,
+          name: platform.name,
+          tier: platform.tier,
+          portalUrl: platform.portalUrl,
+          status: "failed",
+          artifact: zipInfo,
+          sessionPath,
+          steps,
+          xhsGuidance,
+          warnings: xhsWarnings,
+          reason: prevRun.outcomeUnknown
+            ? "生成预览结果未知（OUTCOME_UNKNOWN），已停止自动重试，请人工核对后再决定是否重新预览。"
+            : (prevRun.parsed.result?.message || prevRun.res.stderr || prevRun.res.stdout || "生成小红书手机预览失败")
+        };
+      }
+      const prevData = prevRun.parsed.result.data || {};
+      session.previewReview = {
+        status: "awaiting_user",
+        pkgSha256: zipInfo.sha256,
+        targetAppId,
+        previewUrl: prevData.previewUrl || null,
+        qrCodePath: prevData.qrCodePath || (fs.existsSync(qrOutPath) ? qrOutPath : null),
+        qrError: prevData.qrError || null,
+        generatedAt: new Date().toISOString(),
+        confirmedAt: null
+      };
+      writeXhsSessionAtomic(sessionPath, session);
+    }
+
+    if (!confirmSubmit) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "uploaded",
+        artifact: zipInfo,
+        previewUrl: session.previewReview.previewUrl,
+        qrCodePath: session.previewReview.qrCodePath,
+        xhsGuidance,
+        xhsAudit: audit,
+        sessionPath,
+        steps,
+        warnings: xhsWarnings,
+        nextAction: `已上传代码包并生成小红书真机预览二维码（${session.previewReview.qrCodePath || session.previewReview.previewUrl}）。请核对分级提醒并扫码体验确认「预览通过」后，补齐送审资料并运行 --execute --confirm-submit --xhs-preview-confirmed 正式送审。`
+      };
+    }
+
+    // 7) Formal submit validation (never silently truncate appName / slogan!)
+    const submitIssues = [];
+    const appName = String(platCfg.appName || config.title || inspection.inferredTitle || "").trim();
+    if (!appName) {
+      submitIssues.push("缺少小工具名称（platforms.xiaohongshu-widget.appName 或 title，最多 14 个字符）");
+    } else if (appName.length > 14) {
+      submitIssues.push(`小工具名称「${appName}」当前 ${appName.length}/14 字符，超过小红书 14 字符上限（禁止静默截断，请在 platforms.xiaohongshu-widget.appName 精简至 ≤14 字）`);
+    }
+
+    const slogan = String(platCfg.slogan || config.summary || inspection.inferredSummary || "").trim();
+    if (!slogan) {
+      submitIssues.push("缺少一句话简介（platforms.xiaohongshu-widget.slogan 或 summary，最多 14 个字符）");
+    } else if (slogan.length > 14) {
+      submitIssues.push(`一句话简介当前 ${slogan.length}/14 字符，超过小红书 14 字符上限（禁止静默截断，请在 platforms.xiaohongshu-widget.slogan 设置 ≤14 字简介）`);
+    }
+
+    const version = String(config.version || "1.0.0").trim();
+    if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
+      submitIssues.push(`版本号 "${version}" 不符合小红书三段整数规范 x.y.z（例如 1.0.0）`);
+    }
+
+    // Icon check (1:1, <= 5 MiB, JPG/PNG)
+    if (!resolvedIconPath || !fs.existsSync(resolvedIconPath)) {
+      submitIssues.push("缺少小工具图标（请在 platforms.xiaohongshu-widget.icon 指定 1:1 的 JPG/PNG，≤5 MiB）");
+    } else {
+      const iconCheck = validateXiaohongshuImage(resolvedIconPath, "icon");
+      if (!iconCheck.ok) submitIssues.push(`图标不合格：${iconCheck.errors.join("；")}`);
+    }
+
+    // Cover check (3:4, <= 10 MiB, JPG/PNG)
+    const rawCoverRel = platCfg.cover || config.cover || inspection.coverCandidate || "";
+    const resolvedCoverPath = rawCoverRel ? path.resolve(inspection.projectDir, rawCoverRel) : null;
+    if (!resolvedCoverPath || !fs.existsSync(resolvedCoverPath)) {
+      submitIssues.push("缺少小工具封面（请在 platforms.xiaohongshu-widget.cover 指定 3:4 竖版 JPG/PNG，≤10 MiB）");
+    } else {
+      const coverCheck = validateXiaohongshuImage(resolvedCoverPath, "cover");
+      if (!coverCheck.ok) submitIssues.push(`封面不合格：${coverCheck.errors.join("；")}`);
+    }
+
+    // Category resolution against configData.categories
+    const availCategories = Array.isArray(configData.categories) ? configData.categories : [];
+    const requestedCat = Array.isArray(platCfg.categories) && platCfg.categories.length > 0
+      ? String(platCfg.categories[0]).trim()
+      : String(platCfg.category || "").trim();
+    let resolvedCategoryCode = null;
+    if (requestedCat) {
+      const matched = availCategories.find((c) => String(c.code) === requestedCat || String(c.name) === requestedCat);
+      if (matched) {
+        resolvedCategoryCode = String(matched.code);
+      } else if (availCategories.length === 0) {
+        resolvedCategoryCode = requestedCat;
+      } else {
+        submitIssues.push(`类目 "${requestedCat}" 不在当前可选类目中；可选：${availCategories.map((c) => `${c.code}(${c.name})`).join("、")}`);
+      }
+    } else if (availCategories.length === 1) {
+      resolvedCategoryCode = String(availCategories[0].code);
+    } else {
+      submitIssues.push(
+        `未指定类目（请在 platforms.xiaohongshu-widget.category 选 1 项）${availCategories.length > 0 ? `；可选：${availCategories.map((c) => `${c.code}(${c.name})`).join("、")}` : ""}`
+      );
+    }
+
+    if (submitIssues.length > 0) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "needs_config",
+        artifact: zipInfo,
+        previewUrl: session.previewReview.previewUrl,
+        qrCodePath: session.previewReview.qrCodePath,
+        xhsGuidance,
+        sessionPath,
+        steps,
+        warnings: xhsWarnings,
+        reason: submitIssues.join("；"),
+        nextAction: "请按上述要求补全 publish.config.json 中 platforms.xiaohongshu-widget 配置后重新运行。"
+      };
+    }
+
+    // Upload (or reuse) icon & cover
+    if (!iconFileId) {
+      const iconUp = uploadAssetIfNeeded("icon", resolvedIconPath, "image");
+      if (!iconUp.ok) {
+        return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", artifact: zipInfo, sessionPath, steps, warnings: xhsWarnings, reason: iconUp.reason };
+      }
+      iconFileId = iconUp.data.fileId;
+    }
+    const coverUp = uploadAssetIfNeeded("cover", resolvedCoverPath, "image");
+    if (!coverUp.ok) {
+      return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", artifact: zipInfo, sessionPath, steps, warnings: xhsWarnings, reason: coverUp.reason };
+    }
+
+    const authorizations = Array.isArray(platCfg.authorizations) ? [...new Set(platCfg.authorizations.map(String))] : [];
+    const submitPayload = {
+      ...(targetAppId ? { appId: targetAppId } : {}),
+      appName,
+      slogan,
+      iconFileId,
+      coverFileId: coverUp.data.fileId,
+      version,
+      pkgFileId: pkgUp.data.fileId,
+      md5: pkgUp.data.md5,
+      categories: [resolvedCategoryCode],
+      authorizations
+    };
+    if (Array.isArray(platCfg.advancedAbilities)) {
+      submitPayload.advancedAbilities = [...new Set(platCfg.advancedAbilities.map(String))];
+      if (submitPayload.advancedAbilities.includes("apiCloudStore") && !submitPayload.authorizations.includes("apiCloudStore")) {
+        submitPayload.authorizations.push("apiCloudStore");
+      }
+    }
+    if (platCfg.paySetting && typeof platCfg.paySetting === "object") {
+      submitPayload.paySetting = platCfg.paySetting;
+    }
+    if (platCfg.rewardAbility && typeof platCfg.rewardAbility === "object") {
+      submitPayload.rewardAbility = platCfg.rewardAbility;
+    }
+
+    const submitJsonPath = path.join(platOutDir, "submit.json");
+    fs.writeFileSync(submitJsonPath, JSON.stringify(submitPayload, null, 2) + "\n", "utf8");
+
+    // Always dry-run submit first to validate full payload & obtain planHash
+    const subDryRes = runCommandSafe(
+      binPath,
+      ["submit", "--source", source, ...envArgs, ...apiBaseArgs, "--file", submitJsonPath, "--dry-run", "--agent"],
+      { cwd: platOutDir, timeoutMs: 60000 }
+    );
+    const subDryParsed = parseRedappOutput(subDryRes.stdout, subDryRes.stderr);
+    steps.push({ step: "submit-dry-run", exitCode: subDryRes.exitCode, result: subDryParsed.result });
+    if (subDryRes.exitCode !== 0 || subDryParsed.result?.status !== "dry_run" || !subDryParsed.result?.plan?.planHash) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "failed",
+        artifact: zipInfo,
+        previewUrl: session.previewReview.previewUrl,
+        qrCodePath: session.previewReview.qrCodePath,
+        xhsGuidance,
+        sessionPath,
+        steps,
+        warnings: xhsWarnings,
+        reason: subDryParsed.result?.message || subDryRes.stderr || subDryRes.stdout || "submit --dry-run 校验失败"
+      };
+    }
+
+    // Mandatory phone QR preview confirmation gate (enforced by redapp-cli workflow!)
+    const userConfirmedPreview = Boolean(previewConfirmedFlag || platCfg.previewConfirmed === true);
+    if (!previewAlreadyExisted || !userConfirmedPreview) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "uploaded",
+        previewConfirmationRequired: true,
+        artifact: zipInfo,
+        previewUrl: session.previewReview.previewUrl,
+        qrCodePath: session.previewReview.qrCodePath,
+        submitPlanSummary: subDryParsed.result.plan.payload,
+        xhsGuidance,
+        sessionPath,
+        steps,
+        warnings: xhsWarnings,
+        nextAction: `送审参数预检已通过，但小红书强制要求先对当前代码包真机扫码预览确认。请用小红书 App 扫描二维码（${session.previewReview.qrCodePath || session.previewReview.previewUrl}）体验确认通过后，追加 --xhs-preview-confirmed 再次运行完成正式送审。`
+      };
+    }
+
+    // Execute final submit --confirm <planHash>
+    const subConfirmRes = runCommandSafe(
+      binPath,
+      ["submit", "--source", source, ...envArgs, ...apiBaseArgs, "--file", submitJsonPath, "--confirm", subDryParsed.result.plan.planHash, "--agent"],
+      { cwd: platOutDir, timeoutMs: 180000 }
+    );
+    const subConfirmParsed = parseRedappOutput(subConfirmRes.stdout, subConfirmRes.stderr);
+    steps.push({ step: "submit-confirm", exitCode: subConfirmRes.exitCode, result: subConfirmParsed.result });
+    if (subConfirmParsed.result?.code === "OUTCOME_UNKNOWN") {
+      session.lastResult = { status: "unknown", code: "OUTCOME_UNKNOWN", at: new Date().toISOString() };
+      writeXhsSessionAtomic(sessionPath, session);
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "failed",
+        outcomeUnknown: true,
+        artifact: zipInfo,
+        sessionPath,
+        steps,
+        warnings: xhsWarnings,
+        reason: "送审返回 OUTCOME_UNKNOWN，已停止自动重试。请立即运行 `node publish.mjs xhs list` 或 `xhs status` 核对服务端是否已接收送审。"
+      };
+    }
+    const submittedOk = subConfirmRes.exitCode === 0 && subConfirmParsed.result?.status === "submitted";
+    const returnedAppId = subConfirmParsed.result?.data?.appId || targetAppId || null;
+    if (submittedOk) {
+      session.previewReview.status = "passed";
+      session.previewReview.confirmedAt = new Date().toISOString();
+      session.appId = returnedAppId;
+      session.lastVersion = version;
+      session.lastResult = { status: "submitted", appId: returnedAppId, version, at: new Date().toISOString() };
+      writeXhsSessionAtomic(sessionPath, session);
+    }
+    return {
+      platformId: platform.id,
+      name: platform.name,
+      tier: platform.tier,
+      portalUrl: platform.portalUrl,
+      status: submittedOk ? "submitted" : "failed",
+      appId: returnedAppId,
+      version,
+      artifact: zipInfo,
+      previewUrl: session.previewReview.previewUrl,
+      qrCodePath: session.previewReview.qrCodePath,
+      xhsGuidance,
+      sessionPath,
+      steps,
+      warnings: xhsWarnings,
+      reason: submittedOk ? undefined : (subConfirmParsed.result?.message || subConfirmRes.stderr || subConfirmRes.stdout || "redapp submit 失败"),
+      nextAction: submittedOk
+        ? `已提交小红书审核（appId: ${returnedAppId || "见回执"}，版本 ${version}，submitted 仅表示接收送审）。可用 \`node publish.mjs xhs status --app-id ${returnedAppId || "<APP_ID>"} --history\` 跟进审核进度。`
+        : undefined
+    };
+  }
 
   // Tier B, Tier C, or Meta Horizon non-APK fallback
   if (platform.tier === "B" || platform.tier === "C" || (platform.id === "meta-horizon" && inspection.detectedKind !== "meta-apk")) {
@@ -1902,6 +3457,358 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
 }
 
 // ============================================================================
+// Xiaohongshu Agent Management Subcommand (`publish.mjs xhs <action>`)
+// ============================================================================
+
+async function handleXhsCommand(positionals, flags, registry, asJson) {
+  const subAction = positionals[0] || "help";
+  const platDef = registry.platforms.find((p) => p.id === "xiaohongshu-widget");
+
+  if (subAction === "help" || flags.help) {
+    const text = [
+      "小红书小工具 Agent 管理与审计命令 (publish.mjs xhs)",
+      "",
+      "用法:",
+      "  node publish.mjs xhs audit <projectDir> [--out <zipPath>] [--no-fix] [--config <file>] [--json]",
+      "  node publish.mjs xhs install-skills [--target-dir <skillsDir>] [--json]",
+      "  node publish.mjs xhs whoami [--env prod|beta] [--api-base <url>] [--json]",
+      "  node publish.mjs xhs login [--cancel] [--env prod|beta] [--api-base <url>] [--json]",
+      "  node publish.mjs xhs config [--source thirdAgent] [--env prod|beta] [--api-base <url>] [--json]",
+      "  node publish.mjs xhs list [--page 1] [--size 20] [--source thirdAgent] [--env prod|beta] [--api-base <url>] [--json]",
+      "  node publish.mjs xhs status --app-id <id> [--history] [--source thirdAgent] [--env prod|beta] [--api-base <url>] [--json]",
+      "  node publish.mjs xhs edit --app-id <id> [--name <str>] [--slogan <str>] [--icon <path>] [--cover <path>] [--yes] [--json]",
+      "  node publish.mjs xhs dev <projectDir> [--no-open] [--env prod|beta] [--config <file>]"
+    ].join("\n");
+    if (asJson) console.log(JSON.stringify({ ok: true, help: text }, null, 2));
+    else console.log(text);
+    return 0;
+  }
+
+  if (subAction === "audit") {
+    const targetDir = positionals[1] || process.cwd();
+    const absProject = path.resolve(targetDir);
+    const { data: cfg } = loadProjectConfig(absProject, flags.config);
+    const inspection = inspectProject(absProject, cfg);
+    const sourceRoot =
+      inspection.detectedKind === "h5-web" && inspection.entryFile === "dist/index.html" && !cfg.entryDir
+        ? path.join(inspection.effectiveRoot, "dist")
+        : inspection.effectiveRoot;
+    const rawSlug = cfg.title || inspection.inferredTitle || path.basename(absProject);
+    const gameSlug = String(rawSlug).replace(/[^\w\u4e00-\u9fa5-]+/g, "_").replace(/^_+|_+$/g, "") || "game";
+    const zipTarget = flags.out
+      ? path.resolve(flags.out)
+      : path.join(absProject, "dist-publish", "xiaohongshu-widget", `${gameSlug}-xiaohongshu-widget.zip`);
+    const extraExcludes = new Set(Array.isArray(cfg.exclude) ? cfg.exclude : []);
+    const autoExternalize = !Boolean(flags["no-fix"]);
+
+    const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), "xhs-audit-"));
+    let audit;
+    let zipInfo;
+    try {
+      audit = stageAndAuditXiaohongshuBundle(sourceRoot, tmpStage, {
+        extraExcludes,
+        skipAbsDir: path.dirname(zipTarget),
+        autoExternalizeScripts: autoExternalize
+      });
+      zipInfo = createZipFromDir(tmpStage, zipTarget);
+    } finally {
+      try { fs.rmSync(tmpStage, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+
+    const errors = [...audit.errors];
+    const warnings = [...audit.warnings];
+    if (zipInfo.zipBytes > XHS_ZIP_HARD_LIMIT) {
+      errors.push(`ZIP 体积 ${(zipInfo.zipBytes / XHS_MIB).toFixed(2)} MiB，超过小红书 10 MiB 硬性上限`);
+    } else if (zipInfo.zipBytes > XHS_ZIP_RECOMMENDED_LIMIT) {
+      warnings.push(`ZIP 体积 ${(zipInfo.zipBytes / XHS_MIB).toFixed(2)} MiB，超过推荐的 2 MiB 目标`);
+    }
+    const report = {
+      ok: errors.length === 0,
+      projectDir: absProject,
+      sourceRoot,
+      artifact: zipInfo,
+      unpackedBytes: audit.unpackedBytes,
+      textBytes: audit.textBytes,
+      autoFixes: audit.autoFixes,
+      sdkUsage: audit.sdkUsage,
+      sdkEvidence: audit.sdkEvidence,
+      errors,
+      warnings,
+      verifyReminder: "请将生成的 ZIP 上传至小红书创服平台模拟器，并分别使用 Android 真机与 iOS 真机扫码验证。"
+    };
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(`小红书小工具审计 (${report.ok ? "PASS" : "FAILED"}) | 产物: ${zipInfo.zipPath}`);
+      console.log(`ZIP: ${(zipInfo.zipBytes / 1024).toFixed(1)} KB | 解压: ${(audit.unpackedBytes / 1024).toFixed(1)} KB | 文件数: ${zipInfo.fileCount}`);
+      for (const f of audit.autoFixes) console.log(`  [AUTO-FIX] ${f}`);
+      for (const e of errors) console.log(`  [ERROR] ${e}`);
+      for (const w of warnings) console.log(`  [WARN] ${w}`);
+      console.log(`提示: ${report.verifyReminder}`);
+    }
+    return report.ok ? 0 : 1;
+  }
+
+  if (subAction === "install-skills") {
+    const redappBin = resolveBinary("redapp", platDef?.cli?.windowsFallbackPath, platDef?.cli?.unixFallbackPath);
+    const synced = await syncXiaohongshuCompanionSkills(platDef, redappBin, { targetDir: flags["target-dir"] || null });
+    const out = { ok: synced.some((s) => s.status === "installed" || s.status === "updated" || s.status === "skipped_identical"), redappBin, synced };
+    if (asJson) console.log(JSON.stringify(out, null, 2));
+    else {
+      console.log("小红书官方配套 Skill 同步结果:");
+      for (const s of synced) console.log(`- ${s.skillName}: ${s.status} ${s.destDir || s.error || ""}`);
+    }
+    return out.ok ? 0 : 1;
+  }
+
+  // All remaining xhs actions require the redapp CLI binary
+  const binPath = resolveBinary("redapp", platDef?.cli?.windowsFallbackPath, platDef?.cli?.unixFallbackPath);
+  if (!binPath) {
+    throw new Error("未找到 redapp CLI，请先执行 `node publish.mjs setup --platforms xiaohongshu-widget --yes`。");
+  }
+  const { envName, envArgs, apiBaseArgs } = buildRedappEnvArgs({
+    env: flags.env,
+    apiBase: flags["api-base"]
+  });
+  const source = resolveRedappSource({ source: flags.source });
+
+  const helpRes = runCommandSafe(binPath, ["--help", ...envArgs, "--agent"], { timeoutMs: 15000 });
+  const proto = validateRedappHelpText(`${helpRes.stdout}\n${helpRes.stderr}`);
+  if (helpRes.exitCode !== 0 || !proto.ok) {
+    throw new Error(`本机 redapp 命令协议不兼容（缺少：${proto.missing.join(", ")}），请重新安装最新版 redskillhub-upload。`);
+  }
+
+  if (subAction === "whoami") {
+    const res = runCommandSafe(binPath, ["whoami", ...envArgs, "--agent"], { timeoutMs: 15000 });
+    const parsed = parseRedappOutput(res.stdout, res.stderr);
+    const out = { ok: res.exitCode === 0, env: envName, binPath, exitCode: res.exitCode, result: parsed.result };
+    if (asJson) console.log(JSON.stringify(out, null, 2));
+    else console.log(`redapp whoami (${envName}):`, JSON.stringify(parsed.result?.credentials || parsed.result, null, 2));
+    return res.exitCode === 0 ? 0 : 1;
+  }
+
+  if (subAction === "login") {
+    if (flags.cancel) {
+      const res = runCommandSafe(binPath, ["login", "--cancel", ...envArgs, "--agent"], { timeoutMs: 15000 });
+      const parsed = parseRedappOutput(res.stdout, res.stderr);
+      const out = { ok: res.exitCode === 0, env: envName, exitCode: res.exitCode, result: parsed.result };
+      if (asJson) console.log(JSON.stringify(out, null, 2));
+      else console.log(`已取消等待中的小红书登录：${JSON.stringify(parsed.result)}`);
+      return res.exitCode === 0 ? 0 : 1;
+    }
+    const res = await runRedappLoginInteractive(binPath, envArgs, { timeoutMs: 300000, streamPromptToStderr: true });
+    const ok = res.exitCode === 0 && res.result?.status === "ok" && Boolean(res.result?.credentials?.loggedIn);
+    const out = { ok, env: envName, exitCode: res.exitCode, prompts: res.prompts, result: res.result, error: res.error };
+    if (asJson) console.log(JSON.stringify(out, null, 2));
+    else console.log(ok ? "小红书登录授权成功！" : `小红书登录未完成：${res.error || res.result?.message || res.stderr}`);
+    return ok ? 0 : 1;
+  }
+
+  if (subAction === "config") {
+    const res = runCommandSafe(binPath, ["config", "--source", source, ...envArgs, ...apiBaseArgs, "--agent"], { timeoutMs: 30000 });
+    const parsed = parseRedappOutput(res.stdout, res.stderr);
+    const ok = res.exitCode === 0 && parsed.result?.status === "ok";
+    const out = { ok, env: envName, source, exitCode: res.exitCode, result: parsed.result };
+    if (asJson) console.log(JSON.stringify(out, null, 2));
+    else console.log(ok ? JSON.stringify(parsed.result.data, null, 2) : `查询 config 失败：${parsed.result?.message || res.stderr}`);
+    return ok ? 0 : 1;
+  }
+
+  if (subAction === "list") {
+    const pageNum = String(flags.page || flags["page-num"] || "1");
+    const pageSize = String(flags.size || flags["page-size"] || "20");
+    const res = runCommandSafe(
+      binPath,
+      ["list", "--source", source, "--page-num", pageNum, "--page-size", pageSize, ...envArgs, ...apiBaseArgs, "--agent"],
+      { timeoutMs: 30000 }
+    );
+    const parsed = parseRedappOutput(res.stdout, res.stderr);
+    const ok = res.exitCode === 0 && parsed.result?.status === "ok";
+    const out = { ok, env: envName, source, pageNum: Number(pageNum), pageSize: Number(pageSize), exitCode: res.exitCode, result: parsed.result };
+    if (asJson) console.log(JSON.stringify(out, null, 2));
+    else if (ok) {
+      const apps = parsed.result.data?.apps || [];
+      console.log(`小红书小工具列表（共 ${parsed.result.data?.total ?? apps.length} 个，第 ${pageNum} 页）：`);
+      for (const a of apps) {
+        console.log(`- ${a.appId || a.id} | ${a.appName || a.name} | ${a.statusText || a.status} | v${a.version || "?"}`);
+      }
+    } else {
+      console.log(`查询列表失败：${parsed.result?.message || res.stderr}`);
+    }
+    return ok ? 0 : 1;
+  }
+
+  if (subAction === "status") {
+    const appId = String(flags["app-id"] || positionals[1] || "").trim();
+    if (!appId) throw new Error("缺少参数 --app-id <小工具ID>。");
+    const stRes = runCommandSafe(
+      binPath,
+      ["status", "--source", source, "--app-id", appId, ...envArgs, ...apiBaseArgs, "--agent"],
+      { timeoutMs: 30000 }
+    );
+    const stParsed = parseRedappOutput(stRes.stdout, stRes.stderr);
+    const stOk = stRes.exitCode === 0 && stParsed.result?.status === "ok";
+    let history = null;
+    if (flags.history) {
+      const histRes = runCommandSafe(
+        binPath,
+        ["history", "--source", source, "--app-id", appId, ...envArgs, ...apiBaseArgs, "--agent"],
+        { timeoutMs: 30000 }
+      );
+      history = parseRedappOutput(histRes.stdout, histRes.stderr).result;
+    }
+    const out = { ok: stOk, env: envName, source, appId, status: stParsed.result, history };
+    if (asJson) console.log(JSON.stringify(out, null, 2));
+    else console.log(JSON.stringify(out, null, 2));
+    return stOk ? 0 : 1;
+  }
+
+  if (subAction === "edit") {
+    const appId = String(flags["app-id"] || "").trim();
+    if (!appId) throw new Error("缺少参数 --app-id <小工具ID>。");
+    const editPayload = { appId };
+    const issues = [];
+    if (flags.name !== undefined) {
+      const v = String(flags.name).trim();
+      if (!v) issues.push("--name 不能为空白");
+      else if (v.length > 14) issues.push(`--name 当前 ${v.length}/14 字符，超过小红书 14 字符上限（禁止静默截断）`);
+      else editPayload.appName = v;
+    }
+    if (flags.slogan !== undefined) {
+      const v = String(flags.slogan).trim();
+      if (!v) issues.push("--slogan 不能为空白");
+      else if (v.length > 14) issues.push(`--slogan 当前 ${v.length}/14 字符，超过小红书 14 字符上限（禁止静默截断）`);
+      else editPayload.slogan = v;
+    }
+    const iconPath = flags.icon ? path.resolve(flags.icon) : null;
+    const coverPath = flags.cover ? path.resolve(flags.cover) : null;
+    if (iconPath) {
+      const chk = validateXiaohongshuImage(iconPath, "icon");
+      if (!chk.ok) issues.push(`图标不合格：${chk.errors.join("；")}`);
+    }
+    if (coverPath) {
+      const chk = validateXiaohongshuImage(coverPath, "cover");
+      if (!chk.ok) issues.push(`封面不合格：${chk.errors.join("；")}`);
+    }
+    if (!editPayload.appName && !editPayload.slogan && !iconPath && !coverPath) {
+      issues.push("edit 至少需要指定 --name、--slogan、--icon 或 --cover 中的一项。");
+    }
+    if (issues.length > 0) {
+      throw new Error(issues.join("；"));
+    }
+
+    const executeYes = Boolean(flags.yes);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "xhs-edit-"));
+    try {
+      if (iconPath) {
+        if (!executeYes) {
+          editPayload.iconFileId = "<PENDING_ICON_UPLOAD>";
+        } else {
+          const up = runRedappTwoPhaseWrite(binPath, ["upload", "--file", iconPath, "--type", "image", ...envArgs, ...apiBaseArgs], { cwd: tmpDir, timeoutMs: 180000 });
+          if (!up.ok) throw new Error(`上传图标失败：${up.parsed.result?.message || up.res.stderr}`);
+          editPayload.iconFileId = up.parsed.result.data.fileId;
+        }
+      }
+      if (coverPath) {
+        if (!executeYes) {
+          editPayload.coverFileId = "<PENDING_COVER_UPLOAD>";
+        } else {
+          const up = runRedappTwoPhaseWrite(binPath, ["upload", "--file", coverPath, "--type", "image", ...envArgs, ...apiBaseArgs], { cwd: tmpDir, timeoutMs: 180000 });
+          if (!up.ok) throw new Error(`上传封面失败：${up.parsed.result?.message || up.res.stderr}`);
+          editPayload.coverFileId = up.parsed.result.data.fileId;
+        }
+      }
+      const editJsonPath = path.join(tmpDir, "edit.json");
+      fs.writeFileSync(editJsonPath, JSON.stringify(editPayload, null, 2) + "\n", "utf8");
+
+      if (!executeYes) {
+        const dry = runCommandSafe(
+          binPath,
+          ["edit", "--source", source, ...envArgs, ...apiBaseArgs, "--file", editJsonPath, "--dry-run", "--agent"],
+          { cwd: tmpDir, timeoutMs: 30000 }
+        );
+        const parsed = parseRedappOutput(dry.stdout, dry.stderr);
+        const ok = dry.exitCode === 0 && parsed.result?.status === "dry_run";
+        const out = { ok, executed: false, env: envName, source, payload: editPayload, result: parsed.result };
+        if (asJson) console.log(JSON.stringify(out, null, 2));
+        else console.log(`小红书基础信息编辑预检 (DRY-RUN, 加 --yes 确认提交):\n${JSON.stringify(parsed.result, null, 2)}`);
+        return ok ? 0 : 1;
+      }
+
+      const runRes = runRedappTwoPhaseWrite(
+        binPath,
+        ["edit", "--source", source, ...envArgs, ...apiBaseArgs, "--file", editJsonPath],
+        { cwd: tmpDir, timeoutMs: 120000 }
+      );
+      const out = {
+        ok: runRes.ok,
+        executed: true,
+        outcomeUnknown: runRes.outcomeUnknown,
+        env: envName,
+        source,
+        payload: editPayload,
+        result: runRes.parsed.result
+      };
+      if (asJson) console.log(JSON.stringify(out, null, 2));
+      else console.log(runRes.ok ? `编辑已提交审核：${JSON.stringify(runRes.parsed.result)}` : `编辑失败：${runRes.parsed.result?.message || runRes.res.stderr}`);
+      return runRes.ok ? 0 : 1;
+    } finally {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
+  if (subAction === "dev") {
+    const major = Number(process.versions.node.split(".")[0]);
+    if (major < 20) {
+      throw new Error(`redapp dev 本地模拟器要求 Node.js 20+，当前版本：${process.version}`);
+    }
+    const targetDir = positionals[1] || process.cwd();
+    const absProject = path.resolve(targetDir);
+    const { data: cfg } = loadProjectConfig(absProject, flags.config);
+    const inspection = inspectProject(absProject, cfg);
+    const sourceRoot =
+      inspection.detectedKind === "h5-web" && inspection.entryFile === "dist/index.html" && !cfg.entryDir
+        ? path.join(inspection.effectiveRoot, "dist")
+        : inspection.effectiveRoot;
+    const extraExcludes = new Set(Array.isArray(cfg.exclude) ? cfg.exclude : []);
+    const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), "xhs-dev-"));
+    const audit = stageAndAuditXiaohongshuBundle(sourceRoot, stageDir, {
+      extraExcludes,
+      autoExternalizeScripts: cfg.platforms?.["xiaohongshu-widget"]?.autoExternalizeScripts !== false
+    });
+    if (audit.errors.length > 0) {
+      try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      throw new Error(`无法启动本地模拟器：${audit.errors.join("；")}`);
+    }
+    // Note: redapp dev NEVER accepts --source or --api-base
+    const devArgs = ["dev", "--dir", stageDir, ...(flags["no-open"] ? ["--no-open"] : []), ...envArgs, "--agent"];
+    const isWin = process.platform === "win32";
+    const ext = path.extname(binPath).toLowerCase();
+    const child = spawn(binPath, devArgs, {
+      stdio: "inherit",
+      shell: isWin && (ext === ".cmd" || ext === ".bat")
+    });
+    const cleanup = () => {
+      try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    };
+    process.on("SIGINT", () => child.kill("SIGINT"));
+    process.on("SIGTERM", () => child.kill("SIGTERM"));
+    return await new Promise((resolve) => {
+      child.on("close", (code) => {
+        cleanup();
+        resolve(typeof code === "number" ? code : 1);
+      });
+      child.on("error", () => {
+        cleanup();
+        resolve(1);
+      });
+    });
+  }
+
+  throw new Error(`未知 xhs 子命令 "${subAction}"，请运行 \`node publish.mjs xhs help\` 查看用法。`);
+}
+
+// ============================================================================
 // Pretty Human Output & Entrypoint
 // ============================================================================
 
@@ -1960,12 +3867,14 @@ async function main() {
         "  node publish.mjs inspect <projectDir> [--config file] [--json]",
         "  node publish.mjs plan <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--json]",
         "  node publish.mjs pack <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--open] [--json]",
-        "  node publish.mjs run  <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--execute] [--confirm-submit] [--open] [--json]",
+        "  node publish.mjs run  <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--execute] [--confirm-submit] [--xhs-preview-confirmed] [--open] [--json]",
         "  node publish.mjs status <outDirOrProjectDir> [--live] [--json]",
         "  node publish.mjs open <outDir>",
-        "  node publish.mjs create-taptap-draft <projectDir> --dev-id <id> [--title <name>] [--category casual] [--package-type h5] [--yes] [--json]"
+        "  node publish.mjs create-taptap-draft <projectDir> --dev-id <id> [--title <name>] [--category casual] [--package-type h5] [--yes] [--json]",
+        "  node publish.mjs xhs <audit|whoami|login|config|list|status|edit|dev|install-skills> [args...] [--json]"
       ].join("\n"));
-      process.exit(0);
+      process.exitCode = 0;
+      return;
     }
 
     if (command === "studio") {
@@ -1990,7 +3899,8 @@ async function main() {
           console.log(`- ${p.relativePath.padEnd(28)} ${p.detectedKind.padEnd(22)} ${String(p.totalSizeMB + " MB").padEnd(10)} 兼容 ${p.compatibleCount} 平台`);
         }
       }
-      process.exit(0);
+      process.exitCode = 0;
+      return;
     }
 
     if (command === "create-taptap-draft") {
@@ -2029,24 +3939,33 @@ async function main() {
         console.log(`TapTap 建草稿 (${executeYes ? "LIVE" : "DRY-RUN"}) | devId=${devId} | title=${title} | exit=${res.exitCode}`);
         console.log(res.stdout || res.stderr);
       }
-      process.exit(res.exitCode === 0 ? 0 : 1);
+      process.exitCode = res.exitCode === 0 ? 0 : 1;
+      return;
     }
 
     if (command === "list") {
       asJson ? console.log(JSON.stringify(registry, null, 2)) : printHumanList(registry);
-      process.exit(0);
+      process.exitCode = 0;
+      return;
     }
 
     if (command === "doctor") {
       const selected = selectPlatforms(registry, flags);
       const report = runDoctor(registry, selected, { checkAuth: Boolean(flags.auth) });
       asJson ? console.log(JSON.stringify(report, null, 2)) : printHumanDoctor(report);
-      process.exit(0);
+      process.exitCode = 0;
+      return;
+    }
+
+    if (command === "xhs") {
+      const code = await handleXhsCommand(positionals, flags, registry, asJson);
+      process.exitCode = code;
+      return;
     }
 
     if (command === "login") {
       const selected = selectPlatforms(registry, flags);
-      const report = runLoginHelper(registry, selected, { dryRun: Boolean(flags["dry-run"]) });
+      const report = await runLoginHelper(registry, selected, { dryRun: Boolean(flags["dry-run"]) });
       if (asJson) {
         console.log(JSON.stringify(report, null, 2));
       } else {
@@ -2056,7 +3975,8 @@ async function main() {
           console.log(`- ${a.platformId.padEnd(22)} ${a.status.padEnd(20)} ${extra}`);
         }
       }
-      process.exit(report.ok ? 0 : 1);
+      process.exitCode = report.ok ? 0 : 1;
+      return;
     }
 
     if (command === "status") {
@@ -2079,12 +3999,13 @@ async function main() {
           }
         }
       }
-      process.exit(0);
+      process.exitCode = 0;
+      return;
     }
 
     if (command === "setup") {
       const selected = selectPlatforms(registry, flags);
-      const report = runSetup(registry, selected, { executeYes: Boolean(flags.yes) });
+      const report = await runSetup(registry, selected, { executeYes: Boolean(flags.yes) });
       if (asJson) {
         console.log(JSON.stringify(report, null, 2));
       } else {
@@ -2094,7 +4015,8 @@ async function main() {
         }
         if (!report.executed) console.log("\n提示：确认后追加 --yes 即可自动执行上述官方安装命令。");
       }
-      process.exit(report.ok ? 0 : 1);
+      process.exitCode = report.ok ? 0 : 1;
+      return;
     }
 
     if (command === "open") {
@@ -2107,7 +4029,8 @@ async function main() {
       openFileInBrowser(resolved);
       if (asJson) console.log(JSON.stringify({ ok: true, opened: resolved }, null, 2));
       else console.log(`已在浏览器打开：${resolved}`);
-      process.exit(0);
+      process.exitCode = 0;
+      return;
     }
 
     if (command === "inspect") {
@@ -2128,7 +4051,8 @@ async function main() {
           for (const w of info.warnings) console.log(`  - ${w}`);
         }
       }
-      process.exit(0);
+      process.exitCode = 0;
+      return;
     }
 
     if (command === "plan" || command === "pack" || command === "run") {
@@ -2141,12 +4065,13 @@ async function main() {
       const outDir = path.resolve(flags.out || path.join(absProject, "dist-publish"));
       const execute = command === "run" && Boolean(flags.execute);
       const confirmSubmit = execute && Boolean(flags["confirm-submit"]);
+      const previewConfirmedFlag = Boolean(flags["xhs-preview-confirmed"]);
 
       if (command !== "plan") fs.mkdirSync(outDir, { recursive: true });
 
       const results = [];
       for (const platform of selected) {
-        results.push(await executeForPlatform(platform, { inspection, config: cfg, outRoot: outDir, mode: command, execute, confirmSubmit }));
+        results.push(await executeForPlatform(platform, { inspection, config: cfg, outRoot: outDir, mode: command, execute, confirmSubmit, previewConfirmedFlag }));
       }
 
       const summary = {
@@ -2182,14 +4107,15 @@ async function main() {
       }
 
       asJson ? console.log(JSON.stringify(report, null, 2)) : printHumanRunReport(report);
-      process.exit(summary.failed > 0 ? 1 : 0);
+      process.exitCode = summary.failed > 0 ? 1 : 0;
+      return;
     }
 
     throw new Error(`未知命令 "${command}"，请运行 --help 查看用法。`);
   } catch (err) {
     if (asJson) console.log(JSON.stringify({ ok: false, error: err.message }, null, 2));
     else console.error(`错误: ${err.message}`);
-    process.exit(2);
+    process.exitCode = 2;
   }
 }
 

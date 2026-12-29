@@ -546,6 +546,7 @@ const PLATFORM_AUTH_UI = {
   "bilibili-toy": { kind: "oauth", label: "📱 B 站扫码/浏览器登录" },
   "douyin-xiaozhan": { kind: "oauth", label: "📱 抖音小站扫码授权" },
   "douyin-interest-card": { kind: "oauth", label: "📱 抖音兴趣卡授权" },
+  "xiaohongshu-widget": { kind: "oauth", label: "📱 小红书扫码授权" },
   "taptap-play": { kind: "oauth+id", label: "📱 TapTap 登录", keyLabel: "🆔 填开发者/App ID" },
   "taptap-maker": { kind: "oauth+id", label: "📱 TapTap 登录", keyLabel: "🆔 填开发者/App ID" },
   "itch-io": { kind: "key", keyLabel: "🔑 填 itch Key & 目标" },
@@ -957,10 +958,19 @@ async function startVisualLogin(platformId) {
       return;
     }
 
-    if (res.authUrl) {
+    if (res.qrDataUrl || res.authUrl) {
+      const qrBlock = res.qrDataUrl
+        ? `<img src="${esc(res.qrDataUrl)}" alt="授权二维码" style="max-width:210px;border-radius:10px;background:#fff;padding:8px;display:block;margin:0 auto 10px;" />`
+        : "";
+      const codeBlock = res.userCode
+        ? `<div class="small" style="text-align:center;margin-bottom:8px;">授权码：<code>${esc(res.userCode)}</code></div>`
+        : "";
+      const linkBlock = res.authUrl
+        ? `<a class="btn primary lg" style="width:100%;" href="${esc(res.authUrl)}" target="_blank" rel="noopener">🔗 点击打开官方扫码 / 授权页面</a>`
+        : "";
       document.getElementById("loginModalActionBox").innerHTML = `
-        <a class="btn primary lg" style="width:100%;" href="${esc(res.authUrl)}" target="_blank" rel="noopener">🔗 点击打开官方扫码 / 授权页面</a>
-        <div class="muted small" style="margin-top:8px;">打开后用对应 App 扫码或点「确认授权」，完成后回到这里会自动变绿！</div>
+        ${qrBlock}${codeBlock}${linkBlock}
+        <div class="muted small" style="margin-top:8px;">扫码或打开链接点「确认授权」，完成后回到这里会自动变绿！</div>
       `;
     } else {
       document.getElementById("loginModalActionBox").innerHTML = `

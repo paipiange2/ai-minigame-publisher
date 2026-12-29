@@ -260,9 +260,9 @@ const PLATFORMS = [
   { id: "bilibili-toy", name: "Bilibili Toy", en: "Bilibili Toy", tier: "A", note: "官方 toy CLI 预览 + --yes 送审", noteEn: "Official toy CLI preview + --yes submit" },
   { id: "taptap-maker", name: "TapTap Maker", en: "TapTap Maker", tier: "A", note: "taptap-cli upload-mini-app-package", noteEn: "taptap-cli upload-mini-app-package" },
   { id: "taptap-play", name: "TapTap Play", en: "TapTap Play", tier: "A", note: "taptap-cli upload-h5-package", noteEn: "taptap-cli upload-h5-package" },
+  { id: "xiaohongshu-widget", name: "小红书小工具", en: "Xiaohongshu Widget", tier: "A", note: "官方 redapp CLI 扫码预览 + 送审/管理", noteEn: "Official redapp CLI QR preview + submit/manage" },
   { id: "roblox-build", name: "Roblox Build", en: "Roblox Build", tier: "A", note: "内置 Open Cloud HTTPS 直发 .rbxl", noteEn: "Built-in Open Cloud API for .rbxl" },
   { id: "meta-horizon", name: "Meta Horizon Create", en: "Meta Horizon Create", tier: "A", note: "APK 走 ovr-platform-util / H5 交接包", noteEn: "ovr-platform-util for APK / H5 handoff" },
-  { id: "xiaohongshu-widget", name: "小红书小工具", en: "Xiaohongshu Widget", tier: "B", note: "合规 ZIP + 浏览器辅助 / 一键台", noteEn: "Validated ZIP + Browser / Launchpad" },
   { id: "youtube-playables", name: "YouTube Playables", en: "YouTube Playables", tier: "B", note: "检查 ytgame SDK + 合规 ZIP", noteEn: "ytgame SDK scan + compliant ZIP" },
   { id: "google-playground", name: "Google Playground", en: "Google Playground", tier: "B", note: "静态 Web ZIP + Cloud Run 指引", noteEn: "Static web ZIP + Cloud Run guide" },
   { id: "tencent-youdianling", name: "腾讯游点灵", en: "Tencent Youdianling", tier: "C", note: "云端工作台交接包 + Launchpad", noteEn: "Studio handoff bundle + Launchpad" },
@@ -278,7 +278,7 @@ const PLATFORMS = [
 const PRESETS = [
   { id: "opengame-combo", zh: "OpenGame 黄金组合（6）", en: "OpenGame Combo (6)", list: ["bilibili-toy","taptap-play","douyin-xiaozhan","youtube-playables","itch-io","crazygames"] },
   { id: "cn-h5", zh: "国内 H5（8）", en: "CN H5 (8)", list: ["douyin-xiaozhan","bilibili-toy","taptap-maker","taptap-play","xiaohongshu-widget","douyin-interest-card","wechat-minigame","233-leyuan"] },
-  { id: "cli-auto", zh: "官方 CLI 直发（8）", en: "CLI/API Auto (8)", list: ["douyin-xiaozhan","douyin-interest-card","bilibili-toy","taptap-maker","taptap-play","roblox-build","meta-horizon","itch-io"] },
+  { id: "cli-auto", zh: "官方 CLI 直发（9）", en: "CLI/API Auto (9)", list: ["douyin-xiaozhan","douyin-interest-card","bilibili-toy","taptap-maker","taptap-play","xiaohongshu-widget","roblox-build","meta-horizon","itch-io"] },
   { id: "indie-web", zh: "独立 Web 出海（5）", en: "Indie Web (5)", list: ["itch-io","crazygames","youtube-playables","google-playground","telegram-miniapp"] },
   { id: "global", zh: "出海全球（8）", en: "Global (8)", list: ["google-playground","youtube-playables","unity-spark","roblox-build","meta-horizon","itch-io","crazygames","telegram-miniapp"] },
   { id: "all", zh: "全部 18 个", en: "All 18", list: PLATFORMS.map(p => p.id) }

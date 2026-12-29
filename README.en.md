@@ -56,7 +56,7 @@ Edit title, description, theme color, convert `cover.webp` → `cover.png` in on
 ![Step 2: Customize & Play Live Without Any LLM](./docs/assets/studio-2-customize.png)
 
 ### Step 3: Select Platforms (or Select All), Scan QR / Paste Key & Publish
-Scan QR / authorize CLI platforms (Douyin, Bilibili Toy, TapTap), paste API keys visually (Roblox, itch.io, Meta), or bundle clean ZIPs for web portals—then click **Pack & Upload Preview** or **Confirm & Submit Live**.
+Scan QR / authorize CLI platforms (Douyin, Xiaohongshu, Bilibili Toy, TapTap), paste API keys visually (Roblox, itch.io, Meta), or bundle clean ZIPs for web portals—then click **Pack & Upload Preview** or **Confirm & Submit Live**.
 
 ![Step 3: Select Platforms, QR/Key Login & One-Click Publish](./docs/assets/studio-3-publish.png)
 
@@ -95,13 +95,13 @@ The skill automatically:
 
 | Tier | Platforms | Automation Mode |
 | :--- | :--- | :--- |
-| **Tier A: Official CLI / Open API (8)** | **Douyin Xiaozhan**, **Douyin Interest Card**, **Bilibili Toy**, **TapTap Maker**, **TapTap Play**, **Roblox Build** (Open Cloud API), **Meta Horizon** (`.apk` via `ovr-platform-util`), **itch.io** (official `butler` CLI / ZIP fallback) | Automated check, package, preview upload, and confirmed submission |
-| **Tier B: Validated ZIP + Launchpad / Browser Assist (7)** | **Xiaohongshu Widget**, **YouTube Playables Builder**, **Google Playground**, **CrazyGames**, **WeChat Mini Game**, **Telegram Mini App**, **233 Leyuan** | Scans external URLs, size caps & SDK hooks (`ytgame` / CrazyGames / Telegram), builds clean ZIPs + `launchpad.html` |
+| **Tier A: Official CLI / Open API (9)** | **Douyin Xiaozhan**, **Douyin Interest Card**, **Bilibili Toy**, **TapTap Maker**, **TapTap Play**, **Xiaohongshu Widget** (`redapp`), **Roblox Build** (Open Cloud API), **Meta Horizon** (`.apk` via `ovr-platform-util`), **itch.io** (official `butler` CLI / ZIP fallback) | Automated check, CSP-safe package, preview upload / QR preview, and confirmed submission |
+| **Tier B: Validated ZIP + Launchpad / Browser Assist (6)** | **YouTube Playables Builder**, **Google Playground**, **CrazyGames**, **WeChat Mini Game**, **Telegram Mini App**, **233 Leyuan** | Scans external URLs, size caps & SDK hooks (`ytgame` / CrazyGames / Telegram), builds clean ZIPs + `launchpad.html` |
 | **Tier C: Studio Handoff Bundle (3)** | **Tencent Youdianling (CraftBuddy)**, **NetEase Xingxia**, **Unity Spark** | Generates clean source archive + `HANDOFF_GUIDE.md` + portal shortcut |
 
 233 Leyuan (`233-leyuan`) generates an H5 ZIP and a checklist for publishing with the official 233 CLI.
 
-Built-in presets (`--preset`): `all` (18), `opengame-combo` (6), `cli-auto` (8), `cn-h5` (8), `global` (8), `indie-web` (5), `traffic-viral`, `monetize-ads`, `story-narrative`.
+Built-in presets (`--preset`): `all` (18), `opengame-combo` (6), `cli-auto` (9), `cn-h5` (8), `global` (8), `indie-web` (5), `traffic-viral`, `monetize-ads`, `story-narrative`.
 
 ---
 
@@ -153,11 +153,17 @@ node ~/.agents/skills/easygame/scripts/publish.mjs status ./dist-publish --live
 # Dry-run / create a new TapTap draft app to obtain an appId
 node ~/.agents/skills/easygame/scripts/publish.mjs create-taptap-draft ./my-game --dev-id <devId>
 
-# Upload preview / draft to selected platforms (does NOT submit live)
-node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bilibili-toy,taptap-play,youtube-playables" --execute
+# Upload preview / draft to selected platforms (does NOT submit live; generates Xiaohongshu phone preview QR)
+node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bilibili-toy,taptap-play,xiaohongshu-widget,youtube-playables" --execute
 
-# Submit for review / publish live after explicit confirmation
-node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bilibili-toy,taptap-play" --execute --confirm-submit
+# Submit for review / publish live after explicit confirmation (add --xhs-preview-confirmed after scanning Xiaohongshu QR)
+node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bilibili-toy,taptap-play,xiaohongshu-widget" --execute --confirm-submit --xhs-preview-confirmed
+
+# Xiaohongshu Minitool management: CSP audit & ZIP / list / review status / local simulator
+node ~/.agents/skills/easygame/scripts/publish.mjs xhs audit ./my-game
+node ~/.agents/skills/easygame/scripts/publish.mjs xhs list
+node ~/.agents/skills/easygame/scripts/publish.mjs xhs status --app-id <appId> --history
+node ~/.agents/skills/easygame/scripts/publish.mjs xhs dev ./my-game
 ```
 
 ---
@@ -182,7 +188,7 @@ This project ships with **zero external npm runtime dependencies**, building dir
 | **Frontend & Imaging** | **Vanilla HTML5 / CSS3 / JS & Canvas API** | W3C Standards | Offline-first Visual Studio UI, Launchpad dashboard, and zero-dep in-browser `cover.webp` → `cover.png` conversion |
 | **On-Demand Fetch** | **[Git](https://git-scm.com/) (`sparse-checkout`) & GitHub REST API** | GPL-2.0 / GitHub API | Downloads only the selected single OpenGame folder instead of cloning the ~1.9 GB repo, with automatic API fallback |
 | **Optional AI Layer** | **OpenAI-Compatible Chat Completions & [Ollama](https://github.com/ollama/ollama)** | Open Spec / MIT | Optional 1-sentence game remixing via DeepSeek, SiliconFlow, Qwen, Doubao, OpenAI, OpenRouter, local Ollama, or any custom relay |
-| **Official Platform CLIs** | **[itch.io butler](https://github.com/itchio/butler)**, **`@taptap/cli`**, **`toy`**, **`douyin-interact-bridge-cli`**, **`@open-dy/interest-card-cli`**, **Roblox Open Cloud API**, **`ovr-platform-util`** | MIT / Official Vendors | Installed on demand from official sources; no proprietary third-party binaries bundled |
+| **Official Platform CLIs** | **[itch.io butler](https://github.com/itchio/butler)**, **`@taptap/cli`**, **`toy`**, **`douyin-interact-bridge-cli`**, **`@open-dy/interest-card-cli`**, **`redskillhub-upload` (`redapp`)**, **Roblox Open Cloud API**, **`ovr-platform-util`** | MIT / Official Vendors | Installed on demand from official sources; no proprietary third-party binaries bundled |
 | **CI, Hosting & Stats** | **GitHub Actions**, **GitHub Pages**, **[Star History](https://github.com/star-history/star-history)** | GitHub / MIT | Dual-OS CI (`ubuntu` + `windows`), automated Skill ZIP releases, live web inspector, and Star History chart |
 
 > Special thanks to the **[OpenGame (`nexu-io/opengame`)](https://github.com/nexu-io/opengame)** community (Apache-2.0) for the open-source mini-game template ecosystem. Please respect the upstream template license and each platform's publishing guidelines when remixing and publishing.

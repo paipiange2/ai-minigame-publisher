@@ -11,7 +11,7 @@
 | 03 | `bilibili-toy` | Bilibili Toy | **A** | `h5-web`, `bilibili-toy` | 支持 | `toy create/update <path> --json`（预览）→ `--yes`（送审） |
 | 04 | `douyin-interest-card` | 抖音兴趣卡 | **A** | `douyin-interest-card` | 支持 | `interest-card-cli push/verify/publish check` → `publish submit` |
 | 05 | `douyin-xiaozhan` | 抖音小站 | **A** | `h5-web`, `douyin-xiaozhan-standard`, `laya`, `cocos`, `godot` | 支持 | `douyin-interact-bridge-cli check/pack/upload` → `publish` |
-| 06 | `xiaohongshu-widget` | 小红书小工具 | **B** | `h5-web` | 无公开 CLI | 自动打标准 H5 ZIP + 浏览器辅助上传 / Launchpad 一键直达 |
+| 06 | `xiaohongshu-widget` | 小红书小工具 | **A** | `h5-web` | 支持 | `redapp upload` → `preview --qr-out`（真机扫码）→ `submit`（另支持 `list`/`status`/`edit`/`dev` 管理） |
 | 07 | `tencent-youdianling` | 腾讯游点灵 | **C** | `h5-web`, `godot`, `cocos`, `laya`, `unknown` | 无公开 CLI | 源码交接包 + 浏览器辅助/Launchpad 打开工作台 |
 | 08 | `netease-xingxia` | 网易星匣 | **C** | `h5-web`, `unknown` | 无公开 CLI | 剧情/源码交接包 + 内测提报清单 |
 | 09 | `google-playground` | Google Playground | **B** | `h5-web` | 可选 `gcloud` | 自动打静态 Web ZIP + 浏览器辅助上传 / Launchpad |
@@ -31,7 +31,7 @@
 | :--- | :--- | :--- |
 | `all` | 全部 18 个平台 | 一次打通全平台兼容检测、打包、CLI 直发与 Launchpad 汇总 |
 | `opengame-combo` | Bilibili Toy、TapTap Play、抖音小站、YouTube Playables、itch.io、CrazyGames（6 个） | 配合 OpenGame 造完/换皮游戏后，一键发往国内+出海 6 大高流量变现平台 |
-| `cli-auto` | 8 个 Tier A 平台（含 `itch-io`） | 仅跑有官方 CLI 或 Open Cloud API 的全自动直发平台 |
+| `cli-auto` | 9 个 Tier A 平台（含 `xiaohongshu-widget`、`itch-io`） | 仅跑有官方 CLI 或 Open Cloud API 的全自动直发平台 |
 | `cn-h5` | 抖音小站、Bilibili Toy、TapTap Maker、TapTap Play、小红书小工具、抖音兴趣卡、微信小游戏、233 乐园（8 个） | 单个 HTML5 / Canvas 2D / Three.js 游戏发国内多平台 |
 | `global` | Google Playground、YouTube Playables、Unity Spark、Roblox Build、Meta Horizon、itch.io、CrazyGames、Telegram Mini App（8 个） | 海外发行与全球长线分发 |
 | `indie-web` | itch.io、CrazyGames、YouTube Playables、Google Playground、Telegram Mini App（5 个） | 独立 H5 / Three.js Web 游戏全网出海 |

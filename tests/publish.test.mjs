@@ -7,6 +7,13 @@ import crypto from "node:crypto";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import {
+  extractZipSafe,
+  inspectImageBasic,
+  validateXiaohongshuImage,
+  parseRedappOutput,
+  validateRedappHelpText
+} from "../.agents/skills/easygame/scripts/publish.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -386,7 +393,7 @@ test("Studio HTTP server supports curated catalog, no-LLM customize/cover/restor
     const webLogin = await (await fetch(`${baseUrl}/api/platform/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ platformId: "xiaohongshu-widget" })
+      body: JSON.stringify({ platformId: "youtube-playables" })
     })).json();
     assert.equal(webLogin.ok, true);
     assert.equal(webLogin.mode, "web_portal");
@@ -478,5 +485,410 @@ test("Studio HTTP server supports curated catalog, no-LLM customize/cover/restor
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpWs, { recursive: true, force: true });
     fs.rmSync(tmpCfgDir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// Xiaohongshu Minitool (redapp CLI + minitool-zip-builder) Tests
+// ============================================================================
+
+function makeMinimalPng(width, height) {
+  const buf = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write("IHDR", 12, "ascii");
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  buf[24] = 8;
+  buf[25] = 6;
+  return buf;
+}
+
+function makeRawStoredZip(entries) {
+  const crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let j = 0; j < 8; j += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[i] = c >>> 0;
+  }
+  const crc = (b) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < b.length; i += 1) c = crcTable[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const { name, content } of entries) {
+    const body = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+    const nameBuf = Buffer.from(name, "utf8");
+    const sum = crc(body);
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0x0800, 6);
+    lfh.writeUInt16LE(0, 8);
+    lfh.writeUInt32LE(sum, 14);
+    lfh.writeUInt32LE(body.length, 18);
+    lfh.writeUInt32LE(body.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    localParts.push(lfh, nameBuf, body);
+
+    const cdh = Buffer.alloc(46);
+    cdh.writeUInt32LE(0x02014b50, 0);
+    cdh.writeUInt16LE(20, 4);
+    cdh.writeUInt16LE(20, 6);
+    cdh.writeUInt16LE(0x0800, 8);
+    cdh.writeUInt16LE(0, 10);
+    cdh.writeUInt32LE(sum, 16);
+    cdh.writeUInt32LE(body.length, 20);
+    cdh.writeUInt32LE(body.length, 24);
+    cdh.writeUInt16LE(nameBuf.length, 28);
+    cdh.writeUInt32LE(offset, 42);
+    centralParts.push(cdh, nameBuf);
+    offset += lfh.length + nameBuf.length + body.length;
+  }
+  const central = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(central.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, central, eocd]);
+}
+
+test("xiaohongshu-widget is Tier A with redapp CLI and included in cli-auto preset", () => {
+  const res = runCli(["list", "--json"]);
+  assert.equal(res.exitCode, 0);
+  const data = JSON.parse(res.stdout);
+  const xhs = data.platforms.find((p) => p.id === "xiaohongshu-widget");
+  assert.equal(xhs.tier, "A");
+  assert.equal(xhs.cli.primary, "redapp");
+  assert.equal(xhs.cli.autoInstallSupported, true);
+  assert.equal(data.presets["cli-auto"].platforms.length, 9);
+  assert.ok(data.presets["cli-auto"].platforms.includes("xiaohongshu-widget"));
+  assert.ok(data.presets["cli-auto"].platforms.includes("itch-io"));
+});
+
+test("extractZipSafe rejects ZIP Slip and skips __MACOSX / hidden metadata", () => {
+  const tmp = makeTempDir("amp-zipsafe-");
+  try {
+    const slipZip = makeRawStoredZip([{ name: "../evil.txt", content: "pwned" }]);
+    assert.throws(() => extractZipSafe(slipZip, path.join(tmp, "out1")), /ZIP Slip|越界/);
+
+    const absZip = makeRawStoredZip([{ name: "/etc/passwd", content: "pwned" }]);
+    assert.throws(() => extractZipSafe(absZip, path.join(tmp, "out2")), /不安全路径/);
+
+    const goodZip = makeRawStoredZip([
+      { name: "__MACOSX/redapp-cli/._SKILL.md", content: "meta" },
+      { name: "redapp-cli/.DS_Store", content: "ds" },
+      { name: "redapp-cli/.hidden/secret.txt", content: "sec" },
+      { name: "redapp-cli/SKILL.md", content: "---\nname: redapp-cli\n---\n" }
+    ]);
+    const dest = path.join(tmp, "out3");
+    const r = extractZipSafe(goodZip, dest);
+    assert.deepEqual(r.extractedFiles, ["redapp-cli/SKILL.md"]);
+    assert.equal(r.skippedEntries.length, 3);
+    assert.ok(fs.existsSync(path.join(dest, "redapp-cli", "SKILL.md")));
+    assert.equal(fs.existsSync(path.join(dest, "__MACOSX")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("inspectImageBasic and validateXiaohongshuImage enforce 1:1 icon and 3:4 cover rules", () => {
+  const tmp = makeTempDir("amp-img-");
+  try {
+    const icon1x1 = path.join(tmp, "icon.png");
+    const cover3x4 = path.join(tmp, "cover.png");
+    const wide16x9 = path.join(tmp, "wide.png");
+    fs.writeFileSync(icon1x1, makeMinimalPng(512, 512));
+    fs.writeFileSync(cover3x4, makeMinimalPng(600, 800));
+    fs.writeFileSync(wide16x9, makeMinimalPng(160, 90));
+
+    assert.equal(inspectImageBasic(icon1x1).width, 512);
+    assert.equal(validateXiaohongshuImage(icon1x1, "icon").ok, true);
+    assert.equal(validateXiaohongshuImage(cover3x4, "icon").ok, false);
+    assert.equal(validateXiaohongshuImage(cover3x4, "cover").ok, true);
+    assert.equal(validateXiaohongshuImage(wide16x9, "cover").ok, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("xhs audit auto-externalizes classic inline <script>, preserves WebGL shader <script>, excludes .map, and flags CSP/SDK usage", () => {
+  const tmp = makeTempDir("amp-xhs-audit-");
+  const outZip = path.join(tmp, "out", "demo-xhs.zip");
+  const extractDir = path.join(tmp, "unzipped");
+  try {
+    const origHtml = [
+      "<!doctype html><html><head><meta charset='utf-8'></head><body>",
+      "<button onclick='bad()'>Go</button>",
+      "<script id='vs' type='x-shader/x-vertex'>void main(){}</script>",
+      "<script>window.score = 42; xhs.miniTool.submitScore({ score: 42 }); fetch('https://api.example.com');</script>",
+      "</body></html>"
+    ].join("\n");
+    const fixedMtime = new Date("2025-06-01T12:00:00Z");
+    fs.writeFileSync(path.join(tmp, "index.html"), origHtml, "utf8");
+    fs.utimesSync(path.join(tmp, "index.html"), fixedMtime, fixedMtime);
+    fs.writeFileSync(path.join(tmp, "app.js.map"), "{\"version\":3}", "utf8");
+
+    const res = runCli(["xhs", "audit", tmp, "--out", outZip, "--json"]);
+    assert.equal(res.exitCode, 0);
+    const report = JSON.parse(res.stdout);
+    assert.equal(report.ok, true);
+    assert.equal(report.sdkUsage.apiCloudStore, "used");
+    assert.ok(report.autoFixes.some((f) => f.includes("内联 <script>")));
+    assert.ok(report.warnings.some((w) => w.includes("onclick")));
+    assert.ok(report.warnings.some((w) => w.includes("fetch()")));
+
+    // Original index.html must remain untouched
+    assert.equal(fs.readFileSync(path.join(tmp, "index.html"), "utf8"), origHtml);
+
+    // Extracted ZIP must have externalized classic script, preserved shader, excluded .map, and deterministic mtime
+    const zipBuf = fs.readFileSync(outZip);
+    const dosDate = zipBuf.readUInt16LE(12);
+    assert.equal((dosDate >> 9) + 1980, 2025);
+    const ex = extractZipSafe(zipBuf, extractDir);
+    assert.ok(ex.extractedFiles.includes("index.html"));
+    assert.ok(ex.extractedFiles.includes("xhs-inline-1.js"));
+    assert.equal(ex.extractedFiles.includes("app.js.map"), false);
+
+    const packedHtml = fs.readFileSync(path.join(extractDir, "index.html"), "utf8");
+    assert.ok(packedHtml.includes('<script src="./xhs-inline-1.js"></script>'));
+    assert.ok(packedHtml.includes("<script id='vs' type='x-shader/x-vertex'>void main(){}</script>"));
+    const packedJs = fs.readFileSync(path.join(extractDir, "xhs-inline-1.js"), "utf8");
+    assert.ok(packedJs.includes("window.score = 42"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("mock redapp CLI full lifecycle: doctor --auth, preview QR, mandatory preview gate, confirmed submit, and xhs management", () => {
+  const tmp = makeTempDir("amp-redapp-e2e-");
+  const binDir = path.join(tmp, "bin");
+  const projDir = path.join(tmp, "game");
+  const outDir = path.join(tmp, "out");
+  const callLog = path.join(tmp, "calls.jsonl");
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(projDir, { recursive: true });
+
+  const mockScriptPath = path.join(binDir, "redapp-mock.mjs");
+  const mockCode = `#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+
+const args = process.argv.slice(2);
+const cmd = args[0] || "--help";
+const logFile = process.env.MOCK_REDAPP_LOG;
+if (logFile) fs.appendFileSync(logFile, JSON.stringify({ cmd, args }) + "\\n", "utf8");
+
+function getFlag(name) {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+function hasFlag(name) { return args.includes(name); }
+function out(obj) { process.stdout.write("RESULT_JSON:" + JSON.stringify(obj) + "\\n"); }
+
+if (cmd === "--help" || hasFlag("--help")) {
+  process.stdout.write("redapp config list status history upload preview submit edit --env --agent --dry-run --confirm\\n");
+  process.exit(0);
+}
+if (!hasFlag("--agent")) {
+  out({ status: "error", code: "INVALID_ARGS", message: "missing --agent" });
+  process.exit(64);
+}
+if (cmd === "whoami") {
+  out({ status: "ok", command: "whoami", credentials: { loggedIn: true, userId: "u_998", openId: "open_998", refreshExpireTimeMs: String(Date.now() + 3600000) } });
+  process.exit(0);
+}
+if (cmd === "config") {
+  out({
+    status: "ok",
+    command: "config",
+    data: {
+      categories: [{ code: "game_casual", name: "休闲游戏" }, { code: "tool_life", name: "生活工具" }],
+      authorizations: [{ code: "apiCloudStore", name: "用户头像和昵称" }],
+      advancedAbilityOptions: [
+        { code: "apiCloudStore", title: "排行榜", showOption: true },
+        { code: "ai_chat", title: "AI 对话", showOption: true }
+      ],
+      configs: { canSetPaid: "true", minPrice: "0.1", maxPrice: "100", canSetReward: "true" }
+    }
+  });
+  process.exit(0);
+}
+if (cmd === "list") {
+  out({ status: "ok", command: "list", data: { total: 1, apps: [{ appId: "app_123", appName: "点星小工具", status: 2, statusText: "已发布", version: "1.0.0" }] } });
+  process.exit(0);
+}
+if (cmd === "status") {
+  out({ status: "ok", command: "status", data: { appId: getFlag("--app-id"), status: 1, statusText: "审核中" } });
+  process.exit(0);
+}
+if (cmd === "history") {
+  out({ status: "ok", command: "history", data: { versions: [{ version: "1.0.0", auditStatus: 1, auditStatusText: "审核中" }] } });
+  process.exit(0);
+}
+if (cmd === "upload") {
+  if (hasFlag("--source")) {
+    out({ status: "error", code: "INVALID_ARGS", message: "upload does not accept --source" });
+    process.exit(64);
+  }
+  const file = path.resolve(getFlag("--file"));
+  const type = getFlag("--type");
+  const bytes = fs.readFileSync(file);
+  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+  const md5 = crypto.createHash("md5").update(bytes).digest("hex");
+  const planHash = crypto.createHash("sha256").update("upload:" + type + ":" + sha256).digest("hex");
+  if (hasFlag("--dry-run")) {
+    out({ status: "dry_run", plan: { command: "upload", planHash, payload: { filePath: file, type, sha256, md5 } } });
+    process.exit(0);
+  }
+  if (getFlag("--confirm") !== planHash) {
+    out({ status: "error", code: "INVALID_ARGS", message: "确认哈希不匹配" });
+    process.exit(64);
+  }
+  process.stdout.write("UPLOAD_PROGRESS:100\\n");
+  out({ status: "ok", command: "upload", data: { fileId: "fid_" + type + "_" + sha256.slice(0, 8), md5, sha256, size: bytes.length, type } });
+  process.exit(0);
+}
+if (cmd === "preview" || cmd === "submit" || cmd === "edit") {
+  const file = path.resolve(getFlag("--file"));
+  const payload = JSON.parse(fs.readFileSync(file, "utf8"));
+  const qrOut = getFlag("--qr-out");
+  if (qrOut && fs.existsSync(qrOut)) {
+    out({ status: "error", code: "INVALID_ARGS", message: "--qr-out 目标已存在" });
+    process.exit(64);
+  }
+  const planHash = crypto.createHash("sha256").update(cmd + ":" + JSON.stringify(payload)).digest("hex");
+  if (hasFlag("--dry-run")) {
+    out({ status: "dry_run", plan: { command: cmd, planHash, payload } });
+    process.exit(0);
+  }
+  if (getFlag("--confirm") !== planHash) {
+    out({ status: "error", code: "INVALID_ARGS", message: "确认哈希不匹配" });
+    process.exit(64);
+  }
+  if (cmd === "preview") {
+    if (qrOut) fs.writeFileSync(qrOut, "FAKE_QR_PNG", { flag: "wx" });
+    out({ status: "ok", command: "preview", data: { previewUrl: "https://xhs.example/preview/1", qrCodePath: qrOut ? path.resolve(qrOut) : null } });
+    process.exit(0);
+  }
+  if (cmd === "submit") {
+    out({ status: "submitted", command: "submit", data: { appId: payload.appId || "app_123", version: payload.version } });
+    process.exit(0);
+  }
+  out({ status: "ok", command: "edit", data: { appId: payload.appId, updated: true } });
+  process.exit(0);
+}
+out({ status: "error", code: "INVALID_ARGS", message: "unknown command: " + cmd });
+process.exit(64);
+`;
+
+  try {
+    fs.writeFileSync(mockScriptPath, mockCode, "utf8");
+    if (process.platform === "win32") {
+      fs.writeFileSync(
+        path.join(binDir, "redapp.cmd"),
+        `@echo off\r\n"${process.execPath}" "${mockScriptPath}" %*\r\n`,
+        "utf8"
+      );
+    } else {
+      const posixBin = path.join(binDir, "redapp");
+      fs.writeFileSync(posixBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScriptPath}" "$@"\n`, "utf8");
+      fs.chmodSync(posixBin, 0o755);
+    }
+
+    fs.writeFileSync(
+      path.join(projDir, "index.html"),
+      "<!doctype html><html><body><script>xhs.miniTool.submitScore({ score: 1 });</script></body></html>",
+      "utf8"
+    );
+    fs.writeFileSync(path.join(projDir, "icon.png"), makeMinimalPng(512, 512));
+    fs.writeFileSync(path.join(projDir, "cover.png"), makeMinimalPng(600, 800));
+    fs.writeFileSync(
+      path.join(projDir, "publish.config.json"),
+      JSON.stringify({
+        title: "超长的全局多平台游戏标题超过十四个字符",
+        summary: "这是一段给抖音和TapTap用的比较长的游戏简介超过十四个字",
+        version: "1.0.0",
+        platforms: {
+          "xiaohongshu-widget": {
+            appName: "点星小工具",
+            slogan: "三秒上手点星挑战",
+            icon: "./icon.png",
+            cover: "./cover.png",
+            category: "game_casual",
+            advancedAbilities: ["apiCloudStore"]
+          }
+        }
+      }),
+      "utf8"
+    );
+
+    const mockEnv = {
+      PATH: `${binDir}${path.delimiter}${process.env.PATH || ""}`,
+      MOCK_REDAPP_LOG: callLog
+    };
+
+    // Verify helper parsers
+    assert.equal(validateRedappHelpText("config list status history upload preview submit edit --env --agent --dry-run --confirm").ok, true);
+    assert.equal(parseRedappOutput('UPLOAD_PROGRESS:100\nRESULT_JSON:{"status":"ok"}').lastProgress, 100);
+
+    // 1. doctor --auth
+    const docRes = runCli(["doctor", "--platforms", "xiaohongshu-widget", "--auth", "--json"], { env: mockEnv });
+    assert.equal(docRes.exitCode, 0);
+    const doc = JSON.parse(docRes.stdout);
+    assert.equal(doc.platforms[0].readiness, "ready");
+    assert.equal(doc.platforms[0].auth.status, "logged_in");
+
+    // 2. run --execute (uploads pkg + generates preview QR + pre-preview guidance)
+    const run1 = runCli(["run", projDir, "--platforms", "xiaohongshu-widget", "--out", outDir, "--execute", "--json"], { env: mockEnv });
+    assert.equal(run1.exitCode, 0);
+    const r1 = JSON.parse(run1.stdout).results[0];
+    assert.equal(r1.status, "uploaded");
+    assert.equal(r1.previewUrl, "https://xhs.example/preview/1");
+    assert.ok(r1.qrCodePath && fs.existsSync(r1.qrCodePath));
+    assert.ok(r1.xhsGuidance.some((g) => g.includes("付费设置")));
+    assert.ok(r1.xhsGuidance.some((g) => g.includes("排行榜")));
+
+    // 3. run --execute --confirm-submit WITHOUT --xhs-preview-confirmed -> blocked at preview gate!
+    const run2 = runCli(["run", projDir, "--platforms", "xiaohongshu-widget", "--out", outDir, "--execute", "--confirm-submit", "--json"], { env: mockEnv });
+    assert.equal(run2.exitCode, 0);
+    const r2 = JSON.parse(run2.stdout).results[0];
+    assert.equal(r2.status, "uploaded");
+    assert.equal(r2.previewConfirmationRequired, true);
+
+    // 4. run --execute --confirm-submit --xhs-preview-confirmed -> reuses pkg + submits!
+    const run3 = runCli(["run", projDir, "--platforms", "xiaohongshu-widget", "--out", outDir, "--execute", "--confirm-submit", "--xhs-preview-confirmed", "--json"], { env: mockEnv });
+    assert.equal(run3.exitCode, 0);
+    const r3 = JSON.parse(run3.stdout).results[0];
+    assert.equal(r3.status, "submitted");
+    assert.equal(r3.appId, "app_123");
+
+    // Verify pkg was only uploaded once across all 3 runs (reused via xhs-session.json!)
+    const logged = fs.readFileSync(callLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const pkgConfirmUploads = logged.filter((c) => c.cmd === "upload" && c.args.includes("pkg") && c.args.includes("--confirm"));
+    assert.equal(pkgConfirmUploads.length, 1);
+
+    // 5. xhs list / status / edit management commands
+    const listRes = runCli(["xhs", "list", "--json"], { env: mockEnv });
+    assert.equal(listRes.exitCode, 0);
+    assert.equal(JSON.parse(listRes.stdout).result.data.apps[0].appId, "app_123");
+
+    const stRes = runCli(["xhs", "status", "--app-id", "app_123", "--history", "--json"], { env: mockEnv });
+    assert.equal(stRes.exitCode, 0);
+    const stJson = JSON.parse(stRes.stdout);
+    assert.equal(stJson.status.data.statusText, "审核中");
+    assert.equal(stJson.history.data.versions.length, 1);
+
+    const editRes = runCli(["xhs", "edit", "--app-id", "app_123", "--slogan", "新的一句话简介", "--yes", "--json"], { env: mockEnv });
+    assert.equal(editRes.exitCode, 0);
+    assert.equal(JSON.parse(editRes.stdout).ok, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

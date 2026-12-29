@@ -49,3 +49,20 @@
 
 - `inspect` 或在线页提示「检测到外部 URL 引用」时，表示代码引用了外部 CDN（如 `cdn.jsdelivr.net`、`unpkg.com` 或外部图床）。YouTube Playables、小红书小工具与抖音小站均要求包内资源自包含，提审前请将脚本、字体、图片、音频全部下载进项目相对目录并用相对路径引用。
 - YouTube Playables 正式提审还要求接入官方 `ytgame` SDK（至少调用 `ytgame.game.firstFrameReady()` 与 `ytgame.game.gameReady()`）。
+
+## 8. 小红书小工具 (`redapp` / `minitool-zip-builder`) 常见报错与容器 CSP 排障
+
+- **页面渲染出来但 JS 完全不执行 / CSP 拦截**：
+  - 小红书小工具容器 CSP `script-src` **禁止内联 `<script>` 与行内事件 `onclick="..."`**，也不支持 `<script type="module">` 相对 `import`。
+  - `publish.mjs` 打包及 `xhs audit` / `xhs dev` 默认会自动把 `index.html` 里的经典内联 `<script>` 拆成 `./xhs-inline-*.js`（保留 WebGL shader / JSON 数据块原样内联），无需修改源码；如原代码用了 `onclick=` 或 ES Module `import/export`，请改用 `addEventListener` 与经典打包产物（IIFE）。
+- **`redapp` 报错 `确认哈希不匹配`**：
+  - `redapp` 的 `--dry-run` 会把当前登录账号 `openId` 编入 `planHash`。若在未登录时跑了 `--dry-run`，登录后再 `--confirm` 就会哈希不匹配。务必先完成 `redapp login --agent`，再重新执行 dry-run 与 confirm。
+- **`redapp upload` 或 `redapp dev` 报错 `INVALID_ARGS`**：
+  - `redapp` 使用严格参数解析：`upload` 不接受 `--source`，`dev` 不接受 `--source` 和 `--api-base`。另外 `dev` 要求 **Node.js 20+** 且拒绝含 `.git`/`node_modules` 的项目根目录（推荐使用 `node publish.mjs xhs dev <dir>` 自动构建纯净临时静态目录）。
+- **`preview --qr-out` 报错目标文件已存在**：
+  - `redapp` 使用 `wx` 排他写入二维码图片，拒绝覆盖同名旧文件。`publish.mjs` 会自动生成带哈希与时间戳的新文件名；手动调用时请换新路径。
+- **14 字符上限与图片比例报错**：
+  - `appName` 与 `slogan` 均按 JavaScript `.length`（UTF-16 码元）计数，上限 **14**（Emoji 常计 2 字符），禁止静默截断。可在 `publish.config.json` 的 `platforms["xiaohongshu-widget"]` 下单独配置短 `appName`/`slogan`，不影响其他平台长标题。
+  - 图标必须真实为 JPG/PNG、≤5 MiB、**1:1**；封面必须真实为 JPG/PNG、≤10 MiB、**3:4**（`width * 4 === height * 3`）。
+- **遇到 `OUTCOME_UNKNOWN`**：
+  - 表示网络中断或服务端 5xx/超时导致写入结果未知。**严禁自动重试提交**，请立即执行 `node publish.mjs xhs list` 或 `node publish.mjs xhs status --app-id <id> --history` 对账。

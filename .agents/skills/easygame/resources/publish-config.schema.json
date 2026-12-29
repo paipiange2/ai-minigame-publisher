@@ -7,12 +7,12 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 60,
-      "description": "游戏/作品标题（抖音小站限 1-30 字，抖音兴趣卡限 4-20 字符）"
+      "description": "游戏/作品标题（抖音小站限 1-30 字，抖音兴趣卡限 4-20 字符；小红书小工具限 14 字符，超长时可在 platforms.xiaohongshu-widget.appName 单独指定）"
     },
     "summary": {
       "type": "string",
       "maxLength": 300,
-      "description": "一句话玩法简介（抖音兴趣卡要求 20-120 字）"
+      "description": "一句话玩法简介（抖音兴趣卡要求 20-120 字；小红书小工具限 14 字符，超长时可在 platforms.xiaohongshu-widget.slogan 单独指定）"
     },
     "cover": {
       "type": "string",
@@ -72,6 +72,53 @@
           "properties": {
             "devId": { "type": "string" },
             "appId": { "type": "string" }
+          }
+        },
+        "xiaohongshu-widget": {
+          "type": "object",
+          "properties": {
+            "appId": { "type": "string", "description": "已有小红书小工具 ID（新建时留空，更新版本时填写）" },
+            "appName": { "type": "string", "maxLength": 14, "description": "小红书小工具名称（最多 14 个 UTF-16 字符，覆盖全局 title）" },
+            "slogan": { "type": "string", "maxLength": 14, "description": "小红书小工具一句话简介（最多 14 个 UTF-16 字符，覆盖全局 summary）" },
+            "icon": { "type": "string", "description": "图标路径（JPG/PNG，<=5 MiB，1:1 正方形）" },
+            "cover": { "type": "string", "description": "封面路径（JPG/PNG，<=10 MiB，3:4 竖版，覆盖全局 cover）" },
+            "category": { "type": "string", "description": "类目 code 或名称（来自 redapp config）" },
+            "categories": {
+              "type": "array",
+              "maxItems": 1,
+              "items": { "type": "string" },
+              "description": "类目编码数组（单选，仅 1 项）"
+            },
+            "authorizations": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "权限编码数组（如 [\"apiCloudStore\"]，无需求传 []）"
+            },
+            "advancedAbilities": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "高级能力数组（如 [\"ai_chat\", \"apiCloudStore\"]）"
+            },
+            "paySetting": {
+              "type": "object",
+              "properties": {
+                "payMode": { "enum": [0, 1] },
+                "price": { "type": "string" },
+                "priceChangeReason": { "type": "string" }
+              }
+            },
+            "rewardAbility": {
+              "type": "object",
+              "properties": {
+                "rewardEnabled": { "type": "boolean" },
+                "rewardMessage": { "type": "string", "maxLength": 15 }
+              }
+            },
+            "source": { "type": "string", "description": "三方来源，默认 thirdAgent" },
+            "env": { "enum": ["prod", "beta"], "description": "API 环境，默认 prod" },
+            "apiBase": { "type": "string", "description": "可选自定义网关 URL" },
+            "autoExternalizeScripts": { "type": "boolean", "description": "默认 true：打包/dev 时自动外置 index.html 内联经典 <script> 以满足小红书容器 CSP" },
+            "previewConfirmed": { "type": "boolean", "description": "可选：标记当前包已完成小红书真机扫码预览通过" }
           }
         },
         "roblox-build": {

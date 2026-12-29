@@ -18,10 +18,9 @@
 - 检查是否存在硬编码 `http://` 外链脚本或未离线化的 CDN 资源。
 - 提示补充 3 秒试玩首屏引导与竖屏/横屏适配说明；若本机检测到 `taptap-cli` 且配置了 `appId`，可无缝衔接上传。
 
-### 2. 小红书小工具 (`xiaohongshu-widget`)
-- 校验 `index.html` 与相对路径资源，总包体建议 <= 20 MB。
-- 重点检查封面图、分享晒图（生成可保存结果图）是否就绪。
-- 产出标准 H5 ZIP 包，交由创作者在小红书创作者服务平台上传。
+### 2. 小红书小工具 (`xiaohongshu-widget`) — 已升级为 Tier A（支持降级打包）
+- 已接入官方 `redapp` CLI（`redskillhub-upload`）全流程管理与自动发布，详见 [cli-adapters.md](./cli-adapters.md#8-小红书小工具-xiaohongshu-widget)。
+- 当本机暂未安装或未登录 `redapp` 时，编排器仍会按官方 `minitool-zip-builder` 规范自动过滤 `.map`/构建配置、自动外置 `index.html` 内联经典 `<script>` 以适配容器 CSP、检查 10 MiB ZIP / 30 MiB 解压上限与受限 Web API，并产出标准 ZIP + `UPLOAD_CHECKLIST.md` + `launchpad.html` 供创作者手动上传。
 
 ### 3. YouTube Playables Builder (`youtube-playables`)
 - 校验 `index.html` 是否引用了官方 Playables SDK（如 `ytgame` / `firstFrameReady` / `gameReady`），若未检测到则显式输出 warning（不静默假装已接入）。

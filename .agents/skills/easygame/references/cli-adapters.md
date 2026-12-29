@@ -73,3 +73,26 @@
 - **安全门禁与回退**：
   - 未安装 `butler` 或未填写 `target` 时，自动打出标准 HTML5 ZIP 与 `UPLOAD_CHECKLIST.md`，通过 `launchpad.html` 一键打开 `https://itch.io/game/new` 上传。
   - 因为 `butler push` 会直接更新线上频道，`--execute` 默认停在 `ready` 状态；仅追加 `--confirm-submit` 后才执行 `butler push <zip> <user>/<game>:<channel> [--userversion <version>]`。
+
+## 8. 小红书小工具 (`xiaohongshu-widget`)
+
+- **官方 CLI**：`redapp`（由 npm 包 `redskillhub-upload@latest` 提供，实测 `1.0.7`；附带官方配套技能 `redapp-cli` 与 `minitool-zip-builder`）
+- **一键安装**：`node <skill-dir>/scripts/publish.mjs setup --platforms xiaohongshu-widget --yes`
+  - 原始命令：`npm install -g redskillhub-upload@latest --registry=https://registry.npmjs.org/`（安装后校验 `redapp --help --agent` 协议并自动同步 `redapp-cli` / `minitool-zip-builder` 配套技能）
+- **登录授权与体检**：
+  - `redapp login --agent`（设备码扫码授权，输出 `PROMPT:<json>` 含 `qrCodePath`、`authorizeH5Url`、`userCode`，凭证保存在 `~/.skillhub-upload`；beta 传 `--env beta` 隔离在 `~/.skillhub-upload/beta`）
+  - `redapp whoami --agent` / `redapp login --cancel --agent`
+- **参数约定与实测约束**：
+  - 所有 Agent 调用均显式追加 `--agent`，按行解析 `RESULT_JSON:<json>`、`PROMPT:<json>`、`UPLOAD_PROGRESS:<number>`。
+  - 查询/预览/送审/编辑须传 `--source <source>`（默认已确认联调来源 `thirdAgent`，可用 `REDAPP_SOURCE` 或 `platforms.xiaohongshu-widget.source` 覆盖）；**`upload` 和 `dev` 严禁传 `--source`**（strict 解析会报 `INVALID_ARGS`）。
+  - 所有写入操作（`upload`、`preview`、`submit`、`edit`）均为两阶段：`--dry-run --agent` 获取 `plan.planHash` → `--confirm <planHash> --agent` 执行；`planHash` 绑定当前登录账号，因此必须先登录再 dry-run。
+  - `preview --qr-out <path>` 拒绝覆盖已有文件，编排器自动生成唯一文件名。
+  - **容器 CSP 与素材硬门槛**：ZIP ≤ 10 MiB（推荐 ≤ 2 MiB）、解压 ≤ 30 MiB、根目录直出 `index.html`、禁内联 `<script>`（编排器打包时自动外置经典内联脚本为 `./xhs-inline-*.js`，不改源目录）；`appName` 与 `slogan` 各 ≤ 14 UTF-16 字符（严禁静默截断）；图标 JPG/PNG ≤ 5 MiB 且 1:1；封面 JPG/PNG ≤ 10 MiB 且 3:4；类目单选。
+- **执行链路（两段式 + 强制真机扫码门禁）**：
+  1. `run --platforms xiaohongshu-widget --execute`：CSP 审计并打包 ZIP → `redapp config` 预检并输出付费/赞赏/AI 对话/排行榜分级提醒 → `redapp upload --type pkg` → `redapp preview --qr-out` 生成真机预览二维码，持久化 `xhs-session.json`（按 `sha256` 复用已上传素材）。
+  2. 用户用小红书 App 扫码体验并明确确认“预览通过”后，执行 `run --platforms xiaohongshu-widget --execute --confirm-submit --xhs-preview-confirmed`：校验 14 字/1:1/3:4/类目 → 上传图标与封面 → `redapp submit --dry-run` → `--confirm <planHash>` 正式送审。
+- **Agent 管理命令（`publish.mjs xhs`）**：
+  - `xhs audit <projectDir> [--out <zip>]`：按 `minitool-zip-builder` 规范审计、自动外置内联脚本并打包 ZIP。
+  - `xhs config` / `xhs list` / `xhs status --app-id <id> [--history]`：查询类目与能力配置、小工具列表、审核状态与历史版本。
+  - `xhs edit --app-id <id> [--name ...] [--slogan ...] [--icon ...] [--cover ...] [--yes]`：局部编辑基础信息（默认 dry-run，加 `--yes` 提交审核）。
+  - `xhs dev <projectDir> [--no-open]`：需要 Node 20+，自动整理无 `.git`/`node_modules` 且脚本外置的临时静态目录并拉起 `redapp dev` 本地模拟器。

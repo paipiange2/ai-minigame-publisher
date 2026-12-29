@@ -54,9 +54,9 @@ curl -fsSL https://raw.githubusercontent.com/paipiange2/easygame/main/install.sh
 ![第 2 步：零大模型改名字、转封面并实时试玩](./docs/assets/studio-2-customize.png)
 
 ### 第 3 步：勾选平台（可一键全选）、扫码或填 Key 登录、点一下就发布
-- **抖音小站 / 抖音兴趣卡 / B 站 Toy / TapTap**：点卡片上的 **「📱 扫码/授权登录」**，扫码亮绿灯就能一键直发；
+- **抖音小站 / 抖音兴趣卡 / 小红书小工具 / B 站 Toy / TapTap**：点卡片上的 **「📱 扫码/授权登录」**，扫码亮绿灯就能一键直发；
 - **Roblox / itch.io / Meta**：点 **「🔑 填 Key / 密钥」** 可视化填进去就行，不用敲环境变量；
-- **小红书 / YouTube / CrazyGames / 微信小游戏等网页平台**：自动打好标准合规 ZIP，点 **「打开官方后台」** 直接上传；
+- **YouTube / CrazyGames / 微信小游戏 / 233 乐园等网页平台**：自动打好标准合规 ZIP，点 **「打开官方后台」** 直接上传；
 - 勾好想发的平台（或点 **「☑ 一键全选 (18)」**），先点蓝色 **「🚀 一键打包 + 上传预览」** 看效果，没问题再点绿色 **「✅ 确认并正式上架提交」**！
 
 ![第 3 步：选平台、扫码/填 Key 登录、一键点击发布](./docs/assets/studio-3-publish.png)
@@ -96,13 +96,13 @@ Agent 会自动完成：
 
 | 档位 | 平台 | 自动化能力 |
 | :--- | :--- | :--- |
-| **Tier A：官方 CLI / API 自动直发（8 个）** | **抖音小站**、**抖音兴趣卡**、**Bilibili Toy**、**TapTap Maker**、**TapTap Play**、**Roblox Build**、**Meta Horizon**（原生 APK）、**itch.io**（官方 `butler` CLI / ZIP 回退） | 支持官方 CLI / Open Cloud API 自动校验、打包、预览上传与确认后提审 |
-| **Tier B：自动打合规包 + 浏览器/一键台（7 个）** | **小红书小工具**、**YouTube Playables Builder**、**Google Playground**、**CrazyGames**、**微信小游戏**、**Telegram Mini App**、**233 乐园** | 自动扫描外链、包体上限与 SDK 告警（`ytgame` / CrazyGames / Telegram），过滤脏文件打出标准 ZIP，配 `launchpad.html` 一键上传 |
+| **Tier A：官方 CLI / API 自动直发（9 个）** | **抖音小站**、**抖音兴趣卡**、**Bilibili Toy**、**TapTap Maker**、**TapTap Play**、**小红书小工具**（官方 `redapp` CLI）、**Roblox Build**、**Meta Horizon**（原生 APK）、**itch.io**（官方 `butler` CLI / ZIP 回退） | 支持官方 CLI / Open Cloud API 自动校验、打包、预览上传/真机扫码与确认后提审 |
+| **Tier B：自动打合规包 + 浏览器/一键台（6 个）** | **YouTube Playables Builder**、**Google Playground**、**CrazyGames**、**微信小游戏**、**Telegram Mini App**、**233 乐园** | 自动扫描外链、包体上限与 SDK 告警（`ytgame` / CrazyGames / Telegram），过滤脏文件打出标准 ZIP，配 `launchpad.html` 一键上传 |
 | **Tier C：云端工作台交接包（3 个）** | **腾讯游点灵**、**网易星匣**、**Unity Spark** | 自动生成源码归档与导入清单（`HANDOFF_GUIDE.md`），通过 `launchpad.html` 直达工作台 |
 
 233 乐园（`233-leyuan`）会生成 H5 ZIP 和发布核对清单。按清单将包体交给官方 233 CLI，完成兼容性复核、作品保存和按需提审。
 
-内置 9 组一键预设（`--preset`）：`all`（全部 18 个）、`opengame-combo`（OpenGame 黄金 6 平台）、`cli-auto`（8 个官方直发）、`cn-h5`（国内 H5 8 个）、`global`（海外出海 8 个）、`indie-web`（独立 Web 出海 5 个）、`traffic-viral`（强裂变流量）、`monetize-ads`（广告变现）、`story-narrative`（剧情互动）。
+内置 9 组一键预设（`--preset`）：`all`（全部 18 个）、`opengame-combo`（OpenGame 黄金 6 平台）、`cli-auto`（9 个官方直发）、`cn-h5`（国内 H5 8 个）、`global`（海外出海 8 个）、`indie-web`（独立 Web 出海 5 个）、`traffic-viral`（强裂变流量）、`monetize-ads`（广告变现）、`story-narrative`（剧情互动）。
 
 ---
 
@@ -110,7 +110,7 @@ Agent 会自动完成：
 
 如果你用开源项目 **[OpenGame](https://github.com/nexu-io/opengame)**（`nexu-io/opengame`）造游或改皮，可以直接无缝衔接本技能形成 **“上游造游 → 下游一键多端发布”** 闭环：
 
-1. **自动识别 OpenGame 工程**：`inspect` 自动识别 `DESIGN.md`、`game.json`、`cover.webp`、`sdk.js` 等 OpenGame 结构，自动提取标题与简介，并在发现 `cover.webp` 时提醒转为 PNG/JPG（供抖音小站 / TapTap / Bilibili 封面使用）。
+1. **自动识别 OpenGame 工程**：`inspect` 自动识别 `DESIGN.md`、`game.json`、`cover.webp`、`sdk.js` 等 OpenGame 结构，自动提取标题与简介，并在发现 `cover.webp` 时提醒转为 PNG/JPG（供抖音小站 / TapTap / Bilibili / 小红书封面使用）。
 2. **专属黄金分发预设 `--preset opengame-combo`**：一键同时覆盖 **Bilibili Toy、TapTap Play、抖音小站、YouTube Playables、itch.io、CrazyGames** 6 大高流量变现平台。
 3. **一句话直跑**：
    ```bash
@@ -157,11 +157,17 @@ node ~/.agents/skills/easygame/scripts/publish.mjs status ./dist-publish --live
 # TapTap 首次发布时一键干跑 / 创建新游戏草稿拿 appId
 node ~/.agents/skills/easygame/scripts/publish.mjs create-taptap-draft ./my-game --dev-id <你的devId>
 
-# 按需选择平台上传预览/草稿（不正式送审）
-node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bilibili-toy,taptap-play,douyin-xiaozhan" --execute
+# 按需选择平台上传预览/草稿（不正式送审，小红书会生成手机扫码预览二维码）
+node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bilibili-toy,taptap-play,douyin-xiaozhan,xiaohongshu-widget" --execute
 
-# 经人工确认后正式提审/上线
-node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bilibili-toy,taptap-play,douyin-xiaozhan" --execute --confirm-submit
+# 经人工确认后正式提审/上线（含小红书时须完成真机扫码预览确认并加 --xhs-preview-confirmed）
+node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bilibili-toy,taptap-play,douyin-xiaozhan,xiaohongshu-widget" --execute --confirm-submit --xhs-preview-confirmed
+
+# 小红书小工具专属管理：CSP 审计打包 / 查列表与审核状态 / 局部改名改简介 / 本地模拟器调试
+node ~/.agents/skills/easygame/scripts/publish.mjs xhs audit ./my-game
+node ~/.agents/skills/easygame/scripts/publish.mjs xhs list
+node ~/.agents/skills/easygame/scripts/publish.mjs xhs status --app-id <appId> --history
+node ~/.agents/skills/easygame/scripts/publish.mjs xhs dev ./my-game
 ```
 
 ---
@@ -186,7 +192,7 @@ node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bi
 | **前端与图片转换** | **原生 HTML5 / CSS3 / Vanilla JS / Canvas API** | W3C 标准 | 离线可用的可视化工作台（`studio-ui.html`）、发布台（`launchpad.html`）与在线体检页；利用浏览器 `<canvas>` 零依赖将 `cover.webp` 无损转为 `cover.png` |
 | **按需模板拉取** | **[Git](https://git-scm.com/)（`sparse-checkout`）+ GitHub REST API** | GPL-2.0 / GitHub API | 仅稀疏拉取选中的单个 OpenGame 模板目录（无需克隆整个 ~1.9 GB 仓库），无 Git 时自动回退 API 下载 |
 | **可选 AI 接口生态** | **OpenAI Chat Completions 兼容协议 / [Ollama](https://github.com/ollama/ollama)** | 开放协议 / MIT | 可选对接 DeepSeek、硅基流动、通义千问、火山豆包、OpenAI、OpenRouter、本地免费 Ollama 及任意自定义中转接口 |
-| **官方平台工具链** | **[itch.io butler](https://github.com/itchio/butler)**、**`@taptap/cli`**、**`toy`**、**`douyin-interact-bridge-cli`**、**`@open-dy/interest-card-cli`**、**Roblox Open Cloud API**、**`ovr-platform-util`** | MIT / 各平台官方发布 | 按需由用户从官方源安装调用，不内嵌任何第三方闭源二进制文件 |
+| **官方平台工具链** | **[itch.io butler](https://github.com/itchio/butler)**、**`@taptap/cli`**、**`toy`**、**`douyin-interact-bridge-cli`**、**`@open-dy/interest-card-cli`**、**`redskillhub-upload` (`redapp`)**、**Roblox Open Cloud API**、**`ovr-platform-util`** | MIT / 各平台官方发布 | 按需由用户从官方源安装调用，不内嵌任何第三方闭源二进制文件 |
 | **CI / 在线站 / 图表** | **GitHub Actions**、**GitHub Pages**、**[Star History](https://github.com/star-history/star-history)** | GitHub / MIT | Ubuntu + Windows 双系统 CI、自动打 Release ZIP、静态交互站与 Star 趋势图 |
 
 > 特别感谢 **[OpenGame (`nexu-io/opengame`)](https://github.com/nexu-io/opengame)** 社区贡献的丰富开源小游戏模板（遵循 Apache-2.0 协议）；用户基于模板二次创作与上架时，请遵守对应模板协议及各发行平台规范。

@@ -64,14 +64,18 @@
           "type": "object",
           "properties": {
             "devId": { "type": "string" },
-            "appId": { "type": "string" }
+            "appId": { "type": "string" },
+            "versionName": { "type": "string", "description": "Tap 小游戏开发版本号（x.y.z），默认使用 version 或 1.0.0" },
+            "submitIdempotencyKey": { "type": "string", "description": "可选：覆盖 app submit-review 幂等键" }
           }
         },
         "taptap-play": {
           "type": "object",
           "properties": {
             "devId": { "type": "string" },
-            "appId": { "type": "string" }
+            "appId": { "type": "string" },
+            "screenOrientation": { "enum": [0, 1], "description": "0 横屏，1 竖屏" },
+            "submitIdempotencyKey": { "type": "string", "description": "可选：覆盖 app submit-review 幂等键" }
           }
         },
         "roblox-build": {

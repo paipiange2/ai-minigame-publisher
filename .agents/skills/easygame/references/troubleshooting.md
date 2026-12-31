@@ -22,8 +22,11 @@
 ## 3. `taptap-cli` 报错：路径越出当前工作目录 / `--data invalid format`
 
 - **实测约束 1**：`taptap-cli upload-h5-package` 和 `upload-mini-app-package` 强制要求 ZIP 路径位于**当前工作目录内**（禁止绝对路径或 `..`）。`publish.mjs` 会自动把 `cwd` 切到产物目录并传入相对文件名。
-- **实测约束 2**：Windows `.cmd` 外壳会剥离内联 `--data '{"..."}'` 的双引号，导致 `invalid_argument`。请把 JSON 写入当前目录文件并传 `@relative.json`（`publish.mjs create-taptap-draft` 与 `audit:submit` 已内置该写法）。
-- **缺少 `appId`**：先运行 `taptap-cli overview` 查看开发者 `devId`，再跑 `node publish.mjs create-taptap-draft <dir> --dev-id <devId>`（加 `--yes` 正式创建草稿拿新 `appId`），切勿误把旧线上游戏的 `appId` 填进来覆盖线上版。
+- **实测约束 2**：Windows `.cmd` 外壳会剥离内联 `--data '{"..."}'` 的双引号，导致 `invalid_argument`。请把 JSON 写入当前目录文件并传 `@relative.json`（`publish.mjs create-taptap-draft`、`app precheck-review` 与 `app submit-review` 已内置该写法）。
+- **缺少 `appId`**：先运行 `taptap-cli overview` 查看开发者 `devId`，再跑 `node publish.mjs create-taptap-draft <dir> --dev-id <devId>`（canonical 命令 `taptap-cli app create` + `--idempotency-key`；加 `--yes` 正式创建草稿拿新 `appId`），切勿误把旧线上游戏的 `appId` 填进来覆盖线上版。
+- **提审报错或被预检拦截**：`publish.mjs` 在 `--confirm-submit` 时会依次执行 `app prepare-review-snapshot` → `app precheck-review` → `app submit-review`。如果返回 `status: "precheck_blocked"`，请先处理 `precheck.blockers` / `warnings`，不要重复提交；`preaudit_status` 为 `rejected` 但 `blockers` 为空时仍可提交，但需展示内容预审风险。
+- **登录/技能缺失**：`taptap-cli auth login --no-wait --json` 获取 `verification_url` 交付给用户，授权后再执行返回的 `--device-code` 续登命令；若 `doctor` 提示缺少 `taptap-cli` 配套技能，执行 `taptap-cli update --force --json` 同步官方 Agent Skills（或直接 `setup --platforms taptap-play --yes`）。
+- **Tap 小游戏只上传不出现版本**：`upload-mini-app-package` 只产出解析产物（`miniAppArtifactId` + `taskId`，`artifact_only` 不是失败）；还需 `package-management +create-mini-app-version --artifact-id <id> --task-id <taskId> --version-name <x.y.z> --idempotency-key <key> --yes` 才创建开发版本，再按需 `app select-package` 绑定主包体。
 
 ## 4. Bilibili Toy (`toy`) 上传失败或预检拦截
 

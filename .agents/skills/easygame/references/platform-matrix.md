@@ -6,8 +6,8 @@
 
 | # | Platform ID | 平台名 | 分级 | 支持的工程类型 | 自动补装 CLI | 发布执行机制 |
 | :- | :--- | :--- | :-: | :--- | :-: | :--- |
-| 01 | `taptap-maker` | TapTap Maker | **A** | `h5-web`, `taptap-maker` | 支持 | `taptap-cli upload-mini-app-package` → `audit:submit` |
-| 02 | `taptap-play` | TapTap Play | **A** | `h5-web`, `taptap-maker` | 支持 | `taptap-cli upload-h5-package` → `audit:submit`（无 AppID 时降级标准 ZIP + Launchpad） |
+| 01 | `taptap-maker` | TapTap Maker | **A** | `h5-web`, `taptap-maker` | 支持 | `taptap-cli upload-mini-app-package` → `package-management +create-mini-app-version` → `app prepare-review-snapshot` → `precheck-review` → `submit-review` |
+| 02 | `taptap-play` | TapTap Play | **A** | `h5-web`, `taptap-maker` | 支持 | `taptap-cli upload-h5-package` → `app prepare-review-snapshot` → `precheck-review` → `submit-review`（无 AppID 时降级标准 ZIP + Launchpad） |
 | 03 | `bilibili-toy` | Bilibili Toy | **A** | `h5-web`, `bilibili-toy` | 支持 | `toy create/update <path> --json`（预览）→ `--yes`（送审） |
 | 04 | `douyin-interest-card` | 抖音兴趣卡 | **A** | `douyin-interest-card` | 支持 | `interest-card-cli push/verify/publish check` → `publish submit` |
 | 05 | `douyin-xiaozhan` | 抖音小站 | **A** | `h5-web`, `douyin-xiaozhan-standard`, `laya`, `cocos`, `godot` | 支持 | `douyin-interact-bridge-cli check/pack/upload` → `publish` |

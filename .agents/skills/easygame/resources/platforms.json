@@ -137,17 +137,18 @@
         "autoInstallSupported": true,
         "installHintWindows": "npm install -g @taptap/cli",
         "installHintUnix": "npm install -g @taptap/cli",
-        "authCommand": "taptap-cli auth login",
+        "authCommand": "taptap-cli auth login --no-wait --json",
         "verifyCommand": "taptap-cli doctor",
-        "uploadCommand": "taptap-cli upload-mini-app-package <zip> --dev-id <devId> --app-id <appId> --yes --json",
-        "submitCommand": "taptap-cli audit:submit --dev-id <devId> --app-id <appId> --data @audit-submit.json --yes --json"
+        "uploadCommand": "taptap-cli upload-mini-app-package <zip> --dev-id <devId> --app-id <appId> --yes --json && taptap-cli package-management +create-mini-app-version --dev-id <devId> --app-id <appId> --artifact-id <artifactId> --task-id <taskId> --version-name <x.y.z> --idempotency-key <key> --yes --json",
+        "submitCommand": "taptap-cli app prepare-review-snapshot → taptap-cli app precheck-review → taptap-cli app submit-review --dev-id <devId> --app-id <appId> --data @review-release.json --idempotency-key <key> --yes --json"
       },
-      "companionSkill": null,
+      "companionSkill": "taptap-cli",
+      "skillsSyncCommand": "taptap-cli update --force --json",
       "requiredEnv": [],
-      "optionalConfigFields": ["devId", "appId"],
+      "optionalConfigFields": ["devId", "appId", "versionName"],
       "portalUrl": "https://developer.taptap.cn/",
       "bestFor": "三消、塔防、肉鸽、放置、模拟经营，已有广告变现",
-      "notes": "经实测本机 taptap-cli 支持 upload-mini-app-package 上传小游戏包（包路径须在当前工作目录内）与 audit:submit 提审。"
+      "notes": "经实测 taptap-cli 支持 upload-mini-app-package 上传解析（不创建包体版本）与 package-management +create-mini-app-version 创建开发版本；提审按 app prepare-review-snapshot → precheck-review → submit-review。安装后运行 taptap-cli update --force 可同步官方 Agent Skills。"
     },
     {
       "id": "taptap-play",
@@ -164,17 +165,18 @@
         "autoInstallSupported": true,
         "installHintWindows": "npm install -g @taptap/cli",
         "installHintUnix": "npm install -g @taptap/cli",
-        "authCommand": "taptap-cli auth login",
+        "authCommand": "taptap-cli auth login --no-wait --json",
         "verifyCommand": "taptap-cli doctor",
         "uploadCommand": "taptap-cli upload-h5-package <zip> --dev-id <devId> --app-id <appId> --screen-orientation <0|1> --yes --json",
-        "submitCommand": "taptap-cli audit:submit --dev-id <devId> --app-id <appId> --data @audit-submit.json --yes --json"
+        "submitCommand": "taptap-cli app prepare-review-snapshot → taptap-cli app precheck-review → taptap-cli app submit-review --dev-id <devId> --app-id <appId> --data @review-release.json --idempotency-key <key> --yes --json"
       },
-      "companionSkill": null,
+      "companionSkill": "taptap-cli",
+      "skillsSyncCommand": "taptap-cli update --force --json",
       "requiredEnv": [],
       "optionalConfigFields": ["devId", "appId", "screenOrientation"],
       "portalUrl": "https://developer.taptap.cn/",
       "bestFor": "3秒看懂、30秒上瘾的滑动刷游戏、AI 试玩轻小游戏",
-      "notes": "经实测 taptap-cli 原生提供 upload-h5-package 上传 H5 ZIP 并创建版本；未填 devId/appId 时自动产出标准 ZIP 与 Launchpad 上传清单。"
+      "notes": "经实测 taptap-cli 原生提供 upload-h5-package 上传 H5 ZIP 并创建版本；提审按 app prepare-review-snapshot → precheck-review → submit-review；未填 devId/appId 时自动产出标准 ZIP 与 Launchpad 上传清单。安装后运行 taptap-cli update --force 可同步官方 Agent Skills。"
     },
     {
       "id": "bilibili-toy",

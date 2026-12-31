@@ -186,7 +186,7 @@ node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bi
 | **前端与图片转换** | **原生 HTML5 / CSS3 / Vanilla JS / Canvas API** | W3C 标准 | 离线可用的可视化工作台（`studio-ui.html`）、发布台（`launchpad.html`）与在线体检页；利用浏览器 `<canvas>` 零依赖将 `cover.webp` 无损转为 `cover.png` |
 | **按需模板拉取** | **[Git](https://git-scm.com/)（`sparse-checkout`）+ GitHub REST API** | GPL-2.0 / GitHub API | 仅稀疏拉取选中的单个 OpenGame 模板目录（无需克隆整个 ~1.9 GB 仓库），无 Git 时自动回退 API 下载 |
 | **可选 AI 接口生态** | **OpenAI Chat Completions 兼容协议 / [Ollama](https://github.com/ollama/ollama)** | 开放协议 / MIT | 可选对接 DeepSeek、硅基流动、通义千问、火山豆包、OpenAI、OpenRouter、本地免费 Ollama 及任意自定义中转接口 |
-| **官方平台工具链** | **[itch.io butler](https://github.com/itchio/butler)**、**`@taptap/cli`**、**`toy`**、**`douyin-interact-bridge-cli`**、**`@open-dy/interest-card-cli`**、**Roblox Open Cloud API**、**`ovr-platform-util`** | MIT / 各平台官方发布 | 按需由用户从官方源安装调用，不内嵌任何第三方闭源二进制文件 |
+| **官方平台工具链** | **[itch.io butler](https://github.com/itchio/butler)**、**`@taptap/cli`（TapTap CLI，含官方 Agent Skills）**、**`toy`**、**`douyin-interact-bridge-cli`**、**`@open-dy/interest-card-cli`**、**Roblox Open Cloud API**、**`ovr-platform-util`** | MIT / 各平台官方发布 | 按需由用户从官方源安装调用，不内嵌任何第三方闭源二进制文件 |
 | **CI / 在线站 / 图表** | **GitHub Actions**、**GitHub Pages**、**[Star History](https://github.com/star-history/star-history)** | GitHub / MIT | Ubuntu + Windows 双系统 CI、自动打 Release ZIP、静态交互站与 Star 趋势图 |
 
 > 特别感谢 **[OpenGame (`nexu-io/opengame`)](https://github.com/nexu-io/opengame)** 社区贡献的丰富开源小游戏模板（遵循 Apache-2.0 协议）；用户基于模板二次创作与上架时，请遵守对应模板协议及各发行平台规范。

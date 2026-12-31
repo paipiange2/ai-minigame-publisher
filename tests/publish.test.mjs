@@ -480,3 +480,185 @@ test("Studio HTTP server supports curated catalog, no-LLM customize/cover/restor
     fs.rmSync(tmpCfgDir, { recursive: true, force: true });
   }
 });
+
+function makeFakeTapTapCli(root) {
+  const binDir = path.join(root, "bin");
+  const homeDir = path.join(root, "home");
+  const logPath = path.join(root, "taptap-cli.log");
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.writeFileSync(logPath, "");
+  const script = [
+    'const fs = require("fs");',
+    'const args = process.argv.slice(2);',
+    'try { fs.appendFileSync(process.env.FAKE_TAPTAP_LOG, JSON.stringify(args) + "\\n"); } catch {}',
+    'function out(obj) { process.stdout.write(JSON.stringify(obj)); process.exit(0); }',
+    'if (args[0] === "overview") {',
+    '  if (process.env.FAKE_TAPTAP_UNAUTH === "1") out({ ok: true, data: { authentication: { authenticated: false } } });',
+    '  out({ ok: true, data: { authentication: { authenticated: true }, selectedDeveloper: { id: 398387, name: "Fake Studio" }, developers: [{ id: 398387, name: "Fake Studio" }] } });',
+    '}',
+    'if (args[0] === "auth" && args[1] === "login") out({ ok: true, data: { verification_url: "https://accounts.taptap.cn/device?qrcode=1&user_code=fake", device_code: "dc-1", expires_in: 300, interval: 1, expires_at: 1798712759 } });',
+    'if (args[0] === "upload-h5-package") out({ ok: true, data: { artifactId: "1", h5VersionId: "2", h5PackageId: "3" } });',
+    'if (args[0] === "upload-mini-app-package") out({ ok: true, data: { miniAppArtifactId: 97001, taskId: "task-1" } });',
+    'if (args[0] === "package-management" && args[1] === "+create-mini-app-version") out({ ok: true, data: { status: "applied", package_id: 123 } });',
+    'if (args[0] === "app" && args[1] === "create") out({ ok: true, data: { app_id: 9001 } });',
+    'if (args[0] === "app" && args[1] === "prepare-review-snapshot") out({ ok: true, data: { status: "ready", version_id: "v1", revision: 1, changes: [], warnings: [] } });',
+    'if (args[0] === "app" && args[1] === "precheck-review") {',
+    '  if (process.env.FAKE_TAPTAP_BLOCKERS === "1") out({ ok: true, data: { version_id: "v1", blockers: [{ code: "MISSING_REQUIRED", message: "missing" }], warnings: [], preaudit_status: "passed" } });',
+    '  out({ ok: true, data: { version_id: "v1", blockers: [], warnings: [{ code: "X" }], preaudit_status: "passed", preaudit_passed: true } });',
+    '}',
+    'if (args[0] === "app" && args[1] === "submit-review") out({ ok: true, data: { audit_id: "a1", status: "reviewing", version_id: "v1" } });',
+    'out({ ok: true, data: {} });',
+    ''
+  ].join("\n");
+  if (process.platform === "win32") {
+    fs.writeFileSync(path.join(binDir, "fake-taptap-cli.cjs"), script, "utf8");
+    fs.writeFileSync(path.join(binDir, "taptap-cli.cmd"), '@echo off\r\nnode "%~dp0fake-taptap-cli.cjs" %*\r\n', "utf8");
+  } else {
+    const binPath = path.join(binDir, "taptap-cli");
+    fs.writeFileSync(binPath, "#!/usr/bin/env node\n" + script, "utf8");
+    fs.chmodSync(binPath, 0o755);
+  }
+  return {
+    binDir,
+    homeDir,
+    logPath,
+    env: {
+      PATH: binDir + path.delimiter + (process.env.PATH || ""),
+      HOME: homeDir,
+      USERPROFILE: homeDir,
+      FAKE_TAPTAP_LOG: logPath
+    },
+    calls() {
+      return fs.readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    },
+    clear() {
+      fs.writeFileSync(logPath, "");
+    }
+  };
+}
+
+test("TapTap CLI integration: official Agent Skill detection/sync, non-blocking login, and canonical app create", () => {
+  const tmp = makeTempDir("amp-taptap-meta-");
+  const fake = makeFakeTapTapCli(tmp);
+  try {
+    const doctor1 = JSON.parse(runCli(["doctor", "--platforms", "taptap-play", "--json"], { env: fake.env }).stdout);
+    const tapDoc1 = doctor1.platforms[0];
+    assert.equal(tapDoc1.companionSkill.name, "taptap-cli");
+    assert.equal(tapDoc1.companionSkill.installed, false);
+    assert.equal(tapDoc1.skillsSyncCommand, "taptap-cli update --force --json");
+
+    const setup1 = JSON.parse(runCli(["setup", "--platforms", "taptap-play,taptap-maker", "--yes", "--json"], { env: fake.env }).stdout);
+    assert.equal(setup1.ok, true);
+    assert.ok(setup1.actions.some((a) => a.status === "skills_synced"));
+    assert.ok(setup1.actions.some((a) => a.status === "shared_with_previous_sync"));
+    assert.equal(fake.calls().filter((c) => c.join(" ") === "update --force --json").length, 1);
+
+    const skillDir = path.join(fake.homeDir, ".agents", "skills", "taptap-cli");
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(path.join(skillDir, "SKILL.md"), "---\nname: taptap-cli\n---\n", "utf8");
+    const doctor2 = JSON.parse(runCli(["doctor", "--platforms", "taptap-play", "--json"], { env: fake.env }).stdout);
+    assert.equal(doctor2.platforms[0].companionSkill.installed, true);
+    fake.clear();
+    const setup2 = JSON.parse(runCli(["setup", "--platforms", "taptap-play", "--yes", "--json"], { env: fake.env }).stdout);
+    assert.equal(setup2.actions[0].status, "already_installed");
+    assert.equal(fake.calls().length, 0);
+
+    fake.clear();
+    const login = JSON.parse(runCli(["login", "--platforms", "taptap-play", "--json"], { env: { ...fake.env, FAKE_TAPTAP_UNAUTH: "1" } }).stdout);
+    assert.equal(login.ok, true);
+    const loginAction = login.actions.find((a) => a.platformId === "taptap-play");
+    assert.equal(loginAction.status, "authorization_link_ready");
+    assert.match(loginAction.verificationUrl, /^https:\/\/accounts\.taptap\.cn\/device/);
+    assert.match(loginAction.nextCommand, /auth login --device-code dc-1 --expires-at-unix 1798712759 --interval-seconds 1/);
+    assert.ok(fake.calls().some((c) => c.join(" ") === "auth login --no-wait --json"));
+
+    const proj = path.join(tmp, "proj");
+    fs.mkdirSync(proj, { recursive: true });
+    fs.writeFileSync(path.join(proj, "index.html"), "<html></html>", "utf8");
+    fake.clear();
+    const draft = JSON.parse(runCli(["create-taptap-draft", proj, "--dev-id", "398387", "--title", "Fake Game", "--json"], { env: fake.env }).stdout);
+    assert.equal(draft.ok, true);
+    assert.match(draft.idempotencyKey, /^easygame-create-[0-9a-f]{16}$/);
+    const createCall = fake.calls().find((c) => c[0] === "app" && c[1] === "create");
+    assert.ok(createCall);
+    assert.ok(!fake.calls().some((c) => c[0] === "game:create"));
+    assert.ok(createCall.includes("--dry-run"));
+    assert.ok(createCall.includes("--idempotency-key"));
+    assert.ok(createCall.includes("--data"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("TapTap CLI integration: upload/create-version, precheck gate, and canonical submit-review", () => {
+  const tmp = makeTempDir("amp-taptap-run-");
+  const fake = makeFakeTapTapCli(tmp);
+  const proj = path.join(tmp, "proj");
+  const out = path.join(tmp, "out");
+  try {
+    fs.mkdirSync(proj, { recursive: true });
+    fs.writeFileSync(path.join(proj, "index.html"), "<html><title>Tap Game</title></html>", "utf8");
+    fs.writeFileSync(
+      path.join(proj, "publish.config.json"),
+      JSON.stringify({
+        title: "Tap Game",
+        version: "1.2.3",
+        platforms: {
+          "taptap-play": { devId: "398387", appId: "1205644", screenOrientation: 1 },
+          "taptap-maker": { devId: "398387", appId: "1205644" }
+        }
+      }),
+      "utf8"
+    );
+
+    const run1 = runCli(["run", proj, "--platforms", "taptap-play", "--out", out, "--execute", "--confirm-submit", "--json"], { env: fake.env });
+    assert.equal(run1.exitCode, 0);
+    const report1 = JSON.parse(run1.stdout);
+    const res1 = report1.results[0];
+    assert.equal(res1.status, "submitted");
+    assert.deepEqual(
+      res1.steps.map((s) => s.step),
+      ["upload-h5-package", "app prepare-review-snapshot", "app precheck-review", "app submit-review"]
+    );
+    assert.equal(res1.precheck.warnings.length, 1);
+    const calls1 = fake.calls();
+    const submitCall = calls1.find((c) => c[0] === "app" && c[1] === "submit-review");
+    assert.ok(submitCall);
+    assert.ok(submitCall.includes("--idempotency-key"));
+    assert.ok(submitCall.includes("@review-release.json"));
+    assert.ok(!calls1.some((c) => c[0] === "audit:submit" || c[0] === "game:create"));
+    const reviewFile = path.join(out, "taptap-play", "review-release.json");
+    assert.equal(JSON.parse(fs.readFileSync(reviewFile, "utf8")).release_schedule.kind, "immediate");
+
+    fake.clear();
+    const runBlocked = runCli(["run", proj, "--platforms", "taptap-play", "--out", out, "--execute", "--confirm-submit", "--json"], {
+      env: { ...fake.env, FAKE_TAPTAP_BLOCKERS: "1" }
+    });
+    assert.equal(runBlocked.exitCode, 0);
+    const blockedReport = JSON.parse(runBlocked.stdout);
+    assert.equal(blockedReport.results[0].status, "precheck_blocked");
+    assert.equal(blockedReport.summary.precheckBlocked, 1);
+    assert.ok(!fake.calls().some((c) => c[0] === "app" && c[1] === "submit-review"));
+
+    fake.clear();
+    const outMaker = path.join(tmp, "out-maker");
+    const runMaker = runCli(["run", proj, "--platforms", "taptap-maker", "--out", outMaker, "--execute", "--json"], { env: fake.env });
+    assert.equal(runMaker.exitCode, 0);
+    const makerRes = JSON.parse(runMaker.stdout).results[0];
+    assert.equal(makerRes.status, "uploaded");
+    assert.deepEqual(
+      makerRes.steps.map((s) => s.step),
+      ["upload-mini-app-package", "package-management +create-mini-app-version"]
+    );
+    const versionCall = fake.calls().find((c) => c[0] === "package-management" && c[1] === "+create-mini-app-version");
+    assert.ok(versionCall);
+    assert.ok(versionCall.includes("--artifact-id") && versionCall.includes("97001"));
+    assert.ok(versionCall.includes("--task-id") && versionCall.includes("task-1"));
+    assert.ok(versionCall.includes("--version-name") && versionCall.includes("1.2.3"));
+    assert.ok(versionCall.includes("--idempotency-key"));
+    assert.ok(versionCall.includes("--yes"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

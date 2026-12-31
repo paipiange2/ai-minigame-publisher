@@ -706,12 +706,12 @@ function probePlatformAuth(platform, binPath, cache) {
           const dev = d?.data?.selectedDeveloper;
           cache.taptapAuth = authed
             ? { status: "logged_in", loggedIn: true, account: dev ? `${dev.name} (dev:${dev.id})` : "已登录" }
-            : { status: "not_logged_in", loggedIn: false, detail: "未登录（运行 `taptap-cli auth login`）" };
+            : { status: "not_logged_in", loggedIn: false, detail: "未登录（运行 `taptap-cli auth login --no-wait --json` 获取授权链接）" };
         } catch {
           cache.taptapAuth = { status: "unknown", loggedIn: null, detail: "无法解析 taptap-cli overview 输出" };
         }
       } else {
-        cache.taptapAuth = { status: "not_logged_in", loggedIn: false, detail: "未登录或接口异常（运行 `taptap-cli auth login`）" };
+        cache.taptapAuth = { status: "not_logged_in", loggedIn: false, detail: "未登录或接口异常（运行 `taptap-cli auth login --no-wait --json` 获取授权链接）" };
       }
     }
     return cache.taptapAuth;
@@ -824,7 +824,8 @@ function runDoctor(registry, platforms, { checkAuth = false } = {}) {
       autoInstallSupported: Boolean(p.cli?.autoInstallSupported),
       primaryCli: p.cli?.primary ? { name: p.cli.primary, resolvedPath: primaryBin } : null,
       uploadCli: p.cli?.uploadBin ? { name: p.cli.uploadBin, resolvedPath: uploadBin } : null,
-      companionSkill: p.companionSkill ? { name: p.companionSkill, path: companionSkillPath } : null,
+      companionSkill: p.companionSkill ? { name: p.companionSkill, path: companionSkillPath, installed: Boolean(companionSkillPath) } : null,
+      skillsSyncCommand: p.skillsSyncCommand || null,
       envStatus,
       missing,
       authCommand: p.cli?.authCommand || null,
@@ -880,7 +881,7 @@ function runLoginHelper(registry, platforms, { dryRun = false } = {}) {
 
     let loginArgs = [];
     if (item.id === "bilibili-toy") loginArgs = ["login"];
-    else if (item.id === "taptap-maker" || item.id === "taptap-play") loginArgs = ["auth", "login"];
+    else if (item.id === "taptap-maker" || item.id === "taptap-play") loginArgs = ["auth", "login", "--no-wait", "--json"];
     else if (item.id === "douyin-xiaozhan") loginArgs = ["login", "--json"];
     else if (item.id === "douyin-interest-card") loginArgs = ["login", "--platform", "creator", "--json"];
     else if (item.id === "itch-io") loginArgs = ["login"];
@@ -889,6 +890,36 @@ function runLoginHelper(registry, platforms, { dryRun = false } = {}) {
       actions.push({ platformId: item.id, name: item.name, status: "planned_login", command: `${item.uploadCli?.name || binPath} ${loginArgs.join(" ")}` });
     } else {
       const res = runCommandSafe(binPath, loginArgs, { timeoutMs: 30000 });
+      if (item.id === "taptap-maker" || item.id === "taptap-play") {
+        let data = null;
+        try { data = JSON.parse(res.stdout)?.data || null; } catch { /* ignore */ }
+        if (res.exitCode === 0 && data?.verification_url) {
+          const resumeArgs = [
+            "auth", "login",
+            "--device-code", data.device_code,
+            "--expires-at-unix", String(data.expires_at),
+            "--interval-seconds", String(data.interval || 1)
+          ];
+          actions.push({
+            platformId: item.id,
+            name: item.name,
+            status: "authorization_link_ready",
+            verificationUrl: data.verification_url,
+            nextCommand: `${item.uploadCli?.name || "taptap-cli"} ${resumeArgs.join(" ")}`,
+            expiresIn: data.expires_in || null
+          });
+        } else {
+          actions.push({
+            platformId: item.id,
+            name: item.name,
+            status: "failed",
+            exitCode: res.exitCode,
+            stdout: res.stdout,
+            stderr: res.stderr
+          });
+        }
+        continue;
+      }
       actions.push({
         platformId: item.id,
         name: item.name,
@@ -1006,13 +1037,66 @@ function readPublishStatus(targetDir, { live = false } = {}) {
   };
 }
 
+function runCompanionSkillSync(platformDef) {
+  const cmd = String(platformDef?.skillsSyncCommand || "").trim();
+  if (!cmd) return null;
+  const binPath = resolveBinary(
+    platformDef.cli?.uploadBin || platformDef.cli?.primary,
+    platformDef.cli?.windowsFallbackPath,
+    platformDef.cli?.unixFallbackPath
+  );
+  if (!binPath) return { status: "skill_sync_failed", syncCmd: cmd, error: "找不到 CLI 可执行文件" };
+  const parts = cmd.split(/\s+/);
+  const res = runCommandSafe(binPath, parts.slice(1), { timeoutMs: 300000 });
+  return { status: res.exitCode === 0 ? "skills_synced" : "skill_sync_failed", syncCmd: cmd, result: res };
+}
+
 function runSetup(registry, platforms, { executeYes }) {
   const before = runDoctor(registry, platforms);
   const seenInstallCmds = new Set();
+  const seenSkillSyncCmds = new Set();
   const actions = [];
+  const getPlatformDef = (id) => platforms.find((p) => p.id === id) || registry.platforms.find((p) => p.id === id);
 
   for (const item of before.platforms) {
+    const platformDef = getPlatformDef(item.id);
+
     if (item.readiness !== "needs_cli") {
+      if (item.companionSkill && !item.companionSkill.installed && platformDef?.skillsSyncCommand) {
+        const syncCmd = String(platformDef.skillsSyncCommand).trim();
+        if (!executeYes) {
+          actions.push({
+            platformId: item.id,
+            name: item.name,
+            status: "planned_skill_sync",
+            installCmd: item.installHint,
+            syncCmd,
+            authCommand: item.authCommand
+          });
+          continue;
+        }
+        if (seenSkillSyncCmds.has(syncCmd)) {
+          actions.push({
+            platformId: item.id,
+            name: item.name,
+            status: "shared_with_previous_sync",
+            syncCmd
+          });
+          continue;
+        }
+        seenSkillSyncCmds.add(syncCmd);
+        const sync = runCompanionSkillSync(platformDef);
+        actions.push({
+          platformId: item.id,
+          name: item.name,
+          status: sync?.status || "skill_sync_failed",
+          installCmd: item.installHint,
+          syncCmd,
+          authCommand: item.authCommand,
+          ...(sync?.result ? { result: sync.result } : {})
+        });
+        continue;
+      }
       actions.push({
         platformId: item.id,
         name: item.name,
@@ -1050,24 +1134,33 @@ function runSetup(registry, platforms, { executeYes }) {
         name: item.name,
         status: "planned_install",
         installCmd: item.installHint,
+        syncCmd: platformDef?.skillsSyncCommand || null,
         authCommand: item.authCommand
       });
     } else {
       const res = runOfficialInstaller(item.installHint);
-      actions.push({
+      const action = {
         platformId: item.id,
         name: item.name,
         status: res.exitCode === 0 ? "installed" : "install_failed",
         installCmd: item.installHint,
         authCommand: item.authCommand,
         result: res
-      });
+      };
+      if (res.exitCode === 0 && item.companionSkill && platformDef?.skillsSyncCommand) {
+        const syncCmd = String(platformDef.skillsSyncCommand).trim();
+        if (!seenSkillSyncCmds.has(syncCmd)) {
+          seenSkillSyncCmds.add(syncCmd);
+          action.skillsSync = runCompanionSkillSync(platformDef);
+        }
+      }
+      actions.push(action);
     }
   }
 
   const after = executeYes ? runDoctor(registry, platforms) : before;
   return {
-    ok: actions.every((a) => a.status !== "install_failed"),
+    ok: actions.every((a) => a.status !== "install_failed" && a.status !== "skill_sync_failed" && a.skillsSync?.status !== "skill_sync_failed"),
     executed: executeYes,
     actions,
     doctorAfter: after
@@ -1585,7 +1678,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     };
   }
 
-  // 1) TapTap Maker & TapTap Play (verified real taptap-cli flags!)
+  // 1) TapTap Maker & TapTap Play (aligned with taptap-cli 2026.12.x agent contracts)
   if (platform.id === "taptap-maker" || platform.id === "taptap-play") {
     if (!zipInfo) zipInfo = buildZip();
     const devId = platCfg.devId ? String(platCfg.devId).trim() : "";
@@ -1620,41 +1713,157 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", artifact: zipInfo, steps, warnings };
     }
 
-    if (confirmSubmit) {
-      const payloadFile = path.join(platOutDir, "audit-submit.json");
-      fs.writeFileSync(payloadFile, JSON.stringify({ release_schedule: { kind: "immediate" } }), "utf8");
-      const subArgs = [
-        "audit:submit",
+    // Tap 小游戏：upload-mini-app-package 只产出解析产物，需要 +create-mini-app-version 才得到开发版本
+    if (platform.id === "taptap-maker") {
+      let uploadData = null;
+      try { uploadData = JSON.parse(upRes.stdout)?.data || null; } catch { /* ignore */ }
+      const artifactId = uploadData?.miniAppArtifactId;
+      const taskId = uploadData?.taskId;
+      const versionName = String(platCfg.versionName || config.version || "1.0.0").trim();
+      const validVersion = /^(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})$/.test(versionName);
+      if (!artifactId || !taskId || !validVersion) {
+        warnings.push("Tap 小游戏产物已解析，但未能创建开发版本：缺少 miniAppArtifactId/taskId 或 versionName 不是 x.y.z 格式。");
+        return {
+          platformId: platform.id,
+          name: platform.name,
+          tier: platform.tier,
+          portalUrl: platform.portalUrl,
+          status: "needs_config",
+          artifact: zipInfo,
+          steps,
+          warnings,
+          reason: "Tap 小游戏产物已上传，但未能创建开发版本：缺少 miniAppArtifactId/taskId 或版本号不是 x.y.z 格式。",
+          nextAction: "在 publish.config.json 设置 platforms.taptap-maker.versionName（或 version）为 x.y.z 三段式版本号后重试；详细版本流程可阅读 `taptap-cli skills read taptap-package-management`。"
+        };
+      }
+      const versionKey = `easygame-mini-${crypto.createHash("sha256").update(`${devId}:${appId}:${artifactId}:${versionName}`).digest("hex").slice(0, 16)}`;
+      const verArgs = [
+        "package-management", "+create-mini-app-version",
         "--dev-id", devId,
         "--app-id", appId,
-        "--data", "@audit-submit.json",
-        "--yes",
-        "--json"
+        "--artifact-id", String(artifactId),
+        "--task-id", String(taskId),
+        "--version-name", versionName,
+        "--idempotency-key", versionKey,
+        "--yes", "--json"
       ];
-      const subRes = runCommandSafe(binPath, subArgs, { cwd: platOutDir, timeoutMs: 300000 });
-      steps.push({ step: "audit:submit", ...subRes });
+      const verRes = runCommandSafe(binPath, verArgs, { cwd: platOutDir, timeoutMs: 300000 });
+      steps.push({ step: "package-management +create-mini-app-version", ...verRes });
+      if (verRes.exitCode !== 0) {
+        return {
+          platformId: platform.id,
+          name: platform.name,
+          tier: platform.tier,
+          portalUrl: platform.portalUrl,
+          status: "failed",
+          artifact: zipInfo,
+          steps,
+          warnings,
+          reason: "Tap 小游戏产物已上传，但创建开发版本失败（package-management +create-mini-app-version）。"
+        };
+      }
+    }
+
+    if (!confirmSubmit) {
       return {
         platformId: platform.id,
         name: platform.name,
         tier: platform.tier,
         portalUrl: platform.portalUrl,
-        status: subRes.exitCode === 0 ? "submitted" : "failed",
+        status: "uploaded",
         artifact: zipInfo,
         steps,
-        warnings
+        warnings,
+        nextAction: "TapTap 包体已上传。确认无误后加 --confirm-submit，先复核并预检，无阻塞项再调用 `taptap-cli app submit-review` 提审。"
       };
     }
 
+    // 提审流程：prepare-review-snapshot → precheck-review → 确认后 submit-review（同一 release_schedule 与同一 scope）
+    const snapRes = runCommandSafe(
+      binPath,
+      ["app", "prepare-review-snapshot", "--dev-id", devId, "--app-id", appId, "--json"],
+      { cwd: platOutDir, timeoutMs: 120000 }
+    );
+    steps.push({ step: "app prepare-review-snapshot", ...snapRes });
+    if (snapRes.exitCode !== 0) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "failed",
+        artifact: zipInfo,
+        steps,
+        warnings,
+        reason: "生成审核复核快照失败（taptap-cli app prepare-review-snapshot）。"
+      };
+    }
+
+    const payloadFile = path.join(platOutDir, "review-release.json");
+    fs.writeFileSync(payloadFile, JSON.stringify({ release_schedule: { kind: "immediate" } }), "utf8");
+    const preRes = runCommandSafe(
+      binPath,
+      ["app", "precheck-review", "--dev-id", devId, "--app-id", appId, "--data", "@review-release.json", "--json"],
+      { cwd: platOutDir, timeoutMs: 300000 }
+    );
+    steps.push({ step: "app precheck-review", ...preRes });
+    if (preRes.exitCode !== 0) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "failed",
+        artifact: zipInfo,
+        steps,
+        warnings,
+        reason: "TapTap 提审预检失败（taptap-cli app precheck-review）。"
+      };
+    }
+    let preData = null;
+    try { preData = JSON.parse(preRes.stdout)?.data || null; } catch { /* ignore */ }
+    const blockers = Array.isArray(preData?.blockers) ? preData.blockers : [];
+    if (!preData || blockers.length > 0) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "precheck_blocked",
+        artifact: zipInfo,
+        steps,
+        warnings,
+        precheck: preData,
+        reason: preData ? `TapTap 提审预检存在 ${blockers.length} 个阻塞项，已停止提交。` : "无法解析 TapTap 提审预检结果，已停止提交。",
+        nextAction: "按预检 blockers / warnings 处理后再重跑 --execute --confirm-submit。"
+      };
+    }
+
+    const submitKey = String(
+      platCfg.submitIdempotencyKey ||
+      `easygame-submit-${crypto.createHash("sha256").update(`${devId}:${appId}:${zipInfo.sha256}`).digest("hex").slice(0, 16)}`
+    ).trim();
+    const subArgs = [
+      "app", "submit-review",
+      "--dev-id", devId,
+      "--app-id", appId,
+      "--data", "@review-release.json",
+      "--idempotency-key", submitKey,
+      "--yes",
+      "--json"
+    ];
+    const subRes = runCommandSafe(binPath, subArgs, { cwd: platOutDir, timeoutMs: 300000 });
+    steps.push({ step: "app submit-review", ...subRes });
     return {
       platformId: platform.id,
       name: platform.name,
       tier: platform.tier,
       portalUrl: platform.portalUrl,
-      status: "uploaded",
+      status: subRes.exitCode === 0 ? "submitted" : "failed",
       artifact: zipInfo,
       steps,
       warnings,
-      nextAction: "TapTap 包体已上传。确认无误后加 --confirm-submit 调用 `taptap-cli audit:submit` 提审。"
+      precheck: preData
     };
   }
 
@@ -1963,7 +2172,7 @@ async function main() {
         "  node publish.mjs run  <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--execute] [--confirm-submit] [--open] [--json]",
         "  node publish.mjs status <outDirOrProjectDir> [--live] [--json]",
         "  node publish.mjs open <outDir>",
-        "  node publish.mjs create-taptap-draft <projectDir> --dev-id <id> [--title <name>] [--category casual] [--package-type h5] [--yes] [--json]"
+        "  node publish.mjs create-taptap-draft <projectDir> --dev-id <id> [--title <name>] [--category casual] [--package-type h5] [--idempotency-key <key>] [--yes] [--json]"
       ].join("\n"));
       process.exit(0);
     }
@@ -2010,19 +2219,30 @@ async function main() {
       const category = String(flags.category || "casual").trim();
       const packageType = String(flags["package-type"] || "h5").trim();
       const executeYes = Boolean(flags.yes);
+      const idempotencyKey = String(
+        flags["idempotency-key"] ||
+        `easygame-create-${crypto.createHash("sha256").update(`${devId}:${title}:${category}:${packageType}`).digest("hex").slice(0, 16)}`
+      ).trim();
       const tmpPayloadDir = fs.mkdtempSync(path.join(os.tmpdir(), "taptap-draft-"));
       const payloadName = "create-app.json";
       fs.writeFileSync(
         path.join(tmpPayloadDir, payloadName),
-        JSON.stringify({ title, category, developer_role: "developer", package_type: packageType }),
+        JSON.stringify({ title, category, package_type: packageType }),
         "utf8"
       );
-      const args = ["game:create", "--dev-id", devId, "--data", `@${payloadName}`, executeYes ? "--yes" : "--dry-run", "--json"];
+      const args = [
+        "app", "create",
+        "--dev-id", devId,
+        "--data", `@${payloadName}`,
+        "--idempotency-key", idempotencyKey,
+        executeYes ? "--yes" : "--dry-run",
+        "--json"
+      ];
       const res = runCommandSafe(tapBin, args, { cwd: tmpPayloadDir, timeoutMs: 60000 });
       try { fs.rmSync(tmpPayloadDir, { recursive: true, force: true }); } catch { /* ignore */ }
       let parsed = null;
       try { parsed = JSON.parse(res.stdout); } catch { /* ignore */ }
-      const out = { ok: res.exitCode === 0, executed: executeYes, devId, title, category, packageType, exitCode: res.exitCode, response: parsed || res.stdout || res.stderr };
+      const out = { ok: res.exitCode === 0, executed: executeYes, devId, title, category, packageType, idempotencyKey, exitCode: res.exitCode, response: parsed || res.stdout || res.stderr };
       if (asJson) {
         console.log(JSON.stringify(out, null, 2));
       } else {
@@ -2052,8 +2272,9 @@ async function main() {
       } else {
         console.log(`一键登录引导 | dryRun=${report.dryRun}`);
         for (const a of report.actions) {
-          const extra = a.account || a.command || a.authCommand || a.installHint || a.portalUrl || "";
+          const extra = a.account || a.command || a.authCommand || a.installHint || a.portalUrl || a.verificationUrl || "";
           console.log(`- ${a.platformId.padEnd(22)} ${a.status.padEnd(20)} ${extra}`);
+          if (a.nextCommand) console.log(`  授权后继续登录：${a.nextCommand}`);
         }
       }
       process.exit(report.ok ? 0 : 1);
@@ -2090,7 +2311,7 @@ async function main() {
       } else {
         console.log(`一键补装官方 CLI | executed=${report.executed}`);
         for (const a of report.actions) {
-          console.log(`- ${a.platformId.padEnd(22)} ${a.status.padEnd(24)} ${a.installCmd || ""}`);
+          console.log(`- ${a.platformId.padEnd(22)} ${a.status.padEnd(24)} ${a.syncCmd || a.installCmd || ""}`);
         }
         if (!report.executed) console.log("\n提示：确认后追加 --yes 即可自动执行上述官方安装命令。");
       }
@@ -2156,7 +2377,8 @@ async function main() {
         packaged: results.filter((r) => r.status === "packaged").length,
         manualHandoff: results.filter((r) => r.status === "manual_handoff").length,
         ready: results.filter((r) => r.status === "ready").length,
-        blocked: results.filter((r) => ["needs_cli", "needs_auth", "needs_env", "needs_config", "incompatible"].includes(r.status)).length,
+        precheckBlocked: results.filter((r) => r.status === "precheck_blocked").length,
+        blocked: results.filter((r) => ["needs_cli", "needs_auth", "needs_env", "needs_config", "incompatible", "precheck_blocked"].includes(r.status)).length,
         failed: results.filter((r) => r.status === "failed").length
       };
 

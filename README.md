@@ -208,6 +208,13 @@ node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bi
  </picture>
 </a>
 
+## Contributors
+
+感谢所有为本项目提供代码的朋友：
+
+<!-- readme: contributors -start -->
+<!-- readme: contributors -end -->
+
 ## License
 
 [MIT](./LICENSE)

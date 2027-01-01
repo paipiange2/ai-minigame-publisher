@@ -436,6 +436,98 @@ test("OpenGame project auto-detection extracts title/summary, flags cover.webp, 
   }
 });
 
+test("inspect and scan align H5 scope with packaged webRoot while preserving root metadata and cover", () => {
+  const tmp = makeTempDir("amp-webroot-scope-");
+  const proj = path.join(tmp, "eonvale-like");
+  const distDir = path.join(proj, "dist");
+  const srcDir = path.join(proj, "src");
+  const out = path.join(tmp, "out");
+  try {
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, "index.html"), "<!doctype html><html><head><title>Dist Fallback</title></head><body><script src='./app.js'></script></body></html>", "utf8");
+    fs.writeFileSync(path.join(distDir, "app.js"), "const cdn = 'https://cdn.example.com/a.js'; console.log(cdn);", "utf8");
+    // Root-only development sources and historical archive must NOT count toward inspect/scan/pack
+    fs.writeFileSync(
+      path.join(srcDir, "dev.ts"),
+      [
+        "https://dev1.example.com/a",
+        "https://dev2.example.com/b",
+        "https://dev3.example.com/c",
+        "https://dev4.example.com/d",
+        "https://dev5.example.com/e"
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(path.join(proj, "history-backup.zip"), Buffer.alloc(64 * 1024, 0x41));
+    fs.writeFileSync(path.join(proj, "DESIGN.md"), "# Eonvale Test\n\nRoot design summary.\n", "utf8");
+    fs.writeFileSync(path.join(proj, "cover.png"), makeMinimalPng(256, 256));
+
+    const inspRootRes = runCli(["inspect", proj, "--json"]);
+    assert.equal(inspRootRes.exitCode, 0);
+    const inspRoot = JSON.parse(inspRootRes.stdout);
+
+    const inspDistRes = runCli(["inspect", distDir, "--json"]);
+    assert.equal(inspDistRes.exitCode, 0);
+    const inspDist = JSON.parse(inspDistRes.stdout);
+
+    assert.equal(inspRoot.detectedKind, "h5-web");
+    assert.equal(inspRoot.entryFile, "dist/index.html");
+    assert.equal(inspRoot.webRoot, distDir);
+    assert.equal(inspRoot.packageRoot, distDir);
+    assert.equal(inspRoot.fileCount, inspDist.fileCount);
+    assert.equal(inspRoot.totalBytes, inspDist.totalBytes);
+    assert.equal(inspRoot.signals.externalUrlCount, inspDist.signals.externalUrlCount);
+    assert.equal(inspRoot.signals.externalUrlCount, 1);
+    assert.equal(inspRoot.inferredTitle, "Eonvale Test");
+    assert.equal(inspRoot.inferredSummary, "Root design summary.");
+    assert.equal(inspRoot.coverCandidate, "cover.png");
+
+    const packRes = runCli(["pack", proj, "--platforms", "crazygames", "--out", out, "--json"]);
+    assert.equal(packRes.exitCode, 0);
+    const packed = JSON.parse(packRes.stdout).results[0];
+    assert.equal(packed.status, "packaged");
+    assert.equal(packed.artifact.fileCount, inspRoot.fileCount);
+    assert.equal(packed.artifact.rawBytes, inspRoot.totalBytes);
+
+    const scanRes = runCli(["scan", tmp, "--json"]);
+    assert.equal(scanRes.exitCode, 0);
+    const scanned = JSON.parse(scanRes.stdout);
+    assert.equal(scanned.count, 1);
+    assert.equal(scanned.projects[0].entryFile, "dist/index.html");
+    assert.equal(scanned.projects[0].fileCount, inspRoot.fileCount);
+    assert.equal(scanned.projects[0].totalSizeMB, inspRoot.totalSizeMB);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("xhs audit uses webRoot for nested entryDir containing dist/index.html", () => {
+  const tmp = makeTempDir("amp-xhs-nested-webroot-");
+  const buildDist = path.join(tmp, "build", "dist");
+  const outZip = path.join(tmp, "out", "nested-xhs.zip");
+  const extractDir = path.join(tmp, "unzipped");
+  try {
+    fs.mkdirSync(buildDist, { recursive: true });
+    fs.writeFileSync(path.join(tmp, "publish.config.json"), JSON.stringify({ entryDir: "build" }), "utf8");
+    fs.writeFileSync(path.join(tmp, "build", "build-only.txt"), "do not pack", "utf8");
+    fs.writeFileSync(path.join(buildDist, "index.html"), "<!doctype html><html><body><script>window.ok=true;</script></body></html>", "utf8");
+
+    const res = runCli(["xhs", "audit", tmp, "--out", outZip, "--json"]);
+    assert.equal(res.exitCode, 0);
+    const report = JSON.parse(res.stdout);
+    assert.equal(report.ok, true);
+    assert.equal(report.sourceRoot, buildDist);
+
+    const ex = extractZipSafe(fs.readFileSync(outZip), extractDir);
+    assert.ok(ex.extractedFiles.includes("index.html"));
+    assert.equal(ex.extractedFiles.includes("build-only.txt"), false);
+    assert.equal(ex.extractedFiles.includes("dist/index.html"), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("Studio preview is isolated and formal submission requires a fresh confirmation for the same release", async (t) => {
   const { workspace, baseUrl, post } = await startTestStudio(t);
   for (const name of ["demo", "other"]) {

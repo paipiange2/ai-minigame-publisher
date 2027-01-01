@@ -1308,8 +1308,10 @@ export function inspectProject(projectDir, config = {}) {
     entryFile = webEntry;
   }
 
+  const webRoot = detectedKind === "h5-web" ? path.dirname(path.join(effectiveRoot, entryFile)) : null;
+  const packageRoot = webRoot || effectiveRoot;
   const extraExcludes = new Set(Array.isArray(config.exclude) ? config.exclude : []);
-  const files = collectFiles(effectiveRoot, { extraExcludes });
+  const files = collectFiles(packageRoot, { extraExcludes });
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
 
   const externalUrls = new Set();
@@ -1327,52 +1329,96 @@ export function inspectProject(projectDir, config = {}) {
   let inferredTitle = null;
   let inferredSummary = null;
 
+  // Preserve metadata, OpenGame detection, and cover lookup across packageRoot / effectiveRoot / projectDir.
+  const metaRoots = [...new Set([packageRoot, effectiveRoot, absDir])];
+  const metaEntrySet = new Set();
+  for (const dir of metaRoots) {
+    try {
+      for (const name of fs.readdirSync(dir)) metaEntrySet.add(name);
+    } catch { /* ignore unreadable dir */ }
+  }
+
   // Detect OpenGame template structure (DESIGN.md / game.json / cover.webp / sdk.js / heroes|skins|themes)
-  const hasDesignMd = rootSet.has("DESIGN.md");
-  const hasGameJson = rootSet.has("game.json");
-  const hasSdkJs = rootSet.has("sdk.js");
-  const hasOpenGameDirs = rootSet.has("heroes") || rootSet.has("skins") || rootSet.has("themes");
+  const hasDesignMd = metaEntrySet.has("DESIGN.md");
+  const hasGameJson = metaEntrySet.has("game.json");
+  const hasSdkJs = metaEntrySet.has("sdk.js");
+  const hasOpenGameDirs = metaEntrySet.has("heroes") || metaEntrySet.has("skins") || metaEntrySet.has("themes");
   const isOpenGame =
     detectedKind === "h5-web" &&
-    ((hasDesignMd && (hasGameJson || hasSdkJs || rootSet.has("cover.webp") || hasOpenGameDirs)) ||
-      (hasGameJson && (hasSdkJs || rootSet.has("cover.webp") || hasOpenGameDirs)));
+    ((hasDesignMd && (hasGameJson || hasSdkJs || metaEntrySet.has("cover.webp") || hasOpenGameDirs)) ||
+      (hasGameJson && (hasSdkJs || metaEntrySet.has("cover.webp") || hasOpenGameDirs)));
 
   if (hasGameJson) {
-    try {
-      const gj = JSON.parse(fs.readFileSync(path.join(effectiveRoot, "game.json"), "utf8").replace(/^\uFEFF/, ""));
-      if (typeof gj.title === "string" && gj.title.trim()) inferredTitle = gj.title.trim();
-      else if (typeof gj.name === "string" && gj.name.trim()) inferredTitle = gj.name.trim();
-      if (typeof gj.description === "string" && gj.description.trim()) inferredSummary = gj.description.trim();
-      else if (typeof gj.summary === "string" && gj.summary.trim()) inferredSummary = gj.summary.trim();
-    } catch { /* ignore malformed game.json */ }
+    for (const dir of metaRoots) {
+      const gameJsonPath = path.join(dir, "game.json");
+      if (!fs.statSync(gameJsonPath, { throwIfNoEntry: false })?.isFile()) continue;
+      try {
+        const gj = JSON.parse(fs.readFileSync(gameJsonPath, "utf8").replace(/^\uFEFF/, ""));
+        if (typeof gj.title === "string" && gj.title.trim()) inferredTitle = gj.title.trim();
+        else if (typeof gj.name === "string" && gj.name.trim()) inferredTitle = gj.name.trim();
+        if (typeof gj.description === "string" && gj.description.trim()) inferredSummary = gj.description.trim();
+        else if (typeof gj.summary === "string" && gj.summary.trim()) inferredSummary = gj.summary.trim();
+      } catch { /* ignore malformed game.json */ }
+      break;
+    }
   }
 
   if (hasDesignMd && (!inferredTitle || !inferredSummary)) {
-    try {
-      const md = fs.readFileSync(path.join(effectiveRoot, "DESIGN.md"), "utf8").replace(/^\uFEFF/, "");
-      const mdLines = md.split(/\r?\n/).map((l) => l.trim());
-      if (!inferredTitle) {
-        const h1 = mdLines.find((l) => l.startsWith("# "));
-        if (h1) inferredTitle = h1.replace(/^#\s+/, "").trim();
+    for (const dir of metaRoots) {
+      const designPath = path.join(dir, "DESIGN.md");
+      if (!fs.statSync(designPath, { throwIfNoEntry: false })?.isFile()) continue;
+      try {
+        const md = fs.readFileSync(designPath, "utf8").replace(/^\uFEFF/, "");
+        const mdLines = md.split(/\r?\n/).map((l) => l.trim());
+        if (!inferredTitle) {
+          const h1 = mdLines.find((l) => l.startsWith("# "));
+          if (h1) inferredTitle = h1.replace(/^#\s+/, "").trim();
+        }
+        if (!inferredSummary) {
+          const para = mdLines.find((l) => l.length > 0 && !l.startsWith("#") && !l.startsWith(">") && !l.startsWith("-") && !l.startsWith("|"));
+          if (para) inferredSummary = para.slice(0, 160);
+        }
+      } catch { /* ignore unreadable DESIGN.md */ }
+      break;
+    }
+  }
+
+  // Cover paths are resolved relative to projectDir by downstream publishers & Studio.
+  const coverRoots = [...new Set([absDir, effectiveRoot, packageRoot])];
+  const findTopLevelFile = (roots, candidates) => {
+    for (const candidate of candidates) {
+      for (const dir of roots) {
+        let entries;
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        const match = entries.find((e) => e.isFile() && e.name.toLowerCase() === candidate);
+        if (match) return path.join(dir, match.name);
       }
-      if (!inferredSummary) {
-        const para = mdLines.find((l) => l.length > 0 && !l.startsWith("#") && !l.startsWith(">") && !l.startsWith("-") && !l.startsWith("|"));
-        if (para) inferredSummary = para.slice(0, 160);
-      }
-    } catch { /* ignore unreadable DESIGN.md */ }
+    }
+    return null;
+  };
+  const primaryCoverAbs =
+    findTopLevelFile(coverRoots, ["cover.png", "cover.jpg", "cover.jpeg"]) ||
+    findTopLevelFile(coverRoots, ["icon.png"]);
+  const webpCoverAbs = findTopLevelFile(coverRoots, ["cover.webp"]);
+  hasWebpCover = Boolean(webpCoverAbs);
+  if (primaryCoverAbs) {
+    coverCandidate = path.relative(absDir, primaryCoverAbs).replace(/\\/g, "/");
+  } else if (webpCoverAbs) {
+    coverCandidate = path.relative(absDir, webpCoverAbs).replace(/\\/g, "/");
   }
 
   for (const f of files) {
     const lower = f.relPath.toLowerCase();
-    if (lower === "index.html" || lower === "dist/index.html") {
+    const isEntryHtml = detectedKind === "h5-web" && lower === "index.html";
+    if (isEntryHtml) {
       indexHtmlBytes = f.size;
     }
     if (lower.endsWith(".webp")) {
       webpAssetCount += 1;
-      if (lower === "cover.webp") hasWebpCover = true;
-    }
-    if (!coverCandidate && (lower === "cover.png" || lower === "cover.jpg" || lower === "cover.jpeg" || lower === "icon.png")) {
-      coverCandidate = f.relPath;
     }
     if (lower.includes("scenes/feed.js") || lower.includes("scenes/detail.js")) {
       hasFeedDetailSplit = true;
@@ -1382,7 +1428,7 @@ export function inspectProject(projectDir, config = {}) {
       f.size <= 2 * 1024 * 1024
     ) {
       const content = fs.readFileSync(f.absPath, "utf8");
-      if (!inferredTitle && (lower === "index.html" || lower === "dist/index.html")) {
+      if (!inferredTitle && isEntryHtml) {
         const titleMatch = content.match(/<title[^>]*>([^<]+)<\/title>/i);
         if (titleMatch && titleMatch[1].trim()) inferredTitle = titleMatch[1].trim();
       }
@@ -1399,14 +1445,10 @@ export function inspectProject(projectDir, config = {}) {
       if (/CrazyGames|crazygames-sdk/i.test(content)) hasCrazyGamesSdk = true;
       if (/telegram-web-app\.js|Telegram\.WebApp/i.test(content)) hasTelegramSdk = true;
       if (/\bxhs\.(?:miniTool|AI)\b/.test(content)) hasXhsSdk = true;
-      if ((lower === "index.html" || lower === "dist/index.html") && /<script(?![^>]*\bsrc\s*=)(?![^>]*\btype\s*=\s*["']?(?:application\/json|importmap|x-shader|text\/template))[^>]*>[\s\S]*?\S[\s\S]*?<\/script>/i.test(content)) {
+      if (isEntryHtml && /<script(?![^>]*\bsrc\s*=)(?![^>]*\btype\s*=\s*["']?(?:application\/json|importmap|x-shader|text\/template))[^>]*>[\s\S]*?\S[\s\S]*?<\/script>/i.test(content)) {
         hasInlineScript = true;
       }
     }
-  }
-
-  if (!coverCandidate && hasWebpCover) {
-    coverCandidate = "cover.webp";
   }
 
   const registry = loadRegistry();
@@ -1418,7 +1460,7 @@ export function inspectProject(projectDir, config = {}) {
   if (externalUrls.size > 0) {
     warnings.push(`检测到 ${externalUrls.size} 个外部 URL 引用，YouTube Playables / 抖音 / 小红书等平台通常要求资源完全离线化。`);
   }
-  if (hasWebpCover && coverCandidate === "cover.webp" && !config.cover) {
+  if (hasWebpCover && coverCandidate && path.posix.basename(coverCandidate).toLowerCase() === "cover.webp" && !config.cover) {
     warnings.push("检测到 OpenGame 默认封面 cover.webp；抖音小站、TapTap、Bilibili Toy 上传封面通常要求 PNG/JPG，建议另存一份 cover.png。");
   } else if (!coverCandidate && !config.cover) {
     warnings.push("未检测到默认封面图（cover.png / cover.jpg）且配置中未指定 cover。");
@@ -1441,7 +1483,8 @@ export function inspectProject(projectDir, config = {}) {
   return {
     projectDir: absDir,
     effectiveRoot,
-    webRoot: detectedKind === "h5-web" ? path.dirname(path.join(effectiveRoot, entryFile)) : null,
+    webRoot,
+    packageRoot,
     detectedKind,
     isOpenGame,
     entryFile,
@@ -1475,30 +1518,54 @@ export function inspectProject(projectDir, config = {}) {
 }
 
 function quickDetectDirKind(dirPath) {
+  let effectiveRoot = dirPath;
+  let extraExcludes = new Set();
+  try {
+    const { data: cfg } = loadProjectConfig(dirPath);
+    if (Array.isArray(cfg.exclude)) extraExcludes = new Set(cfg.exclude);
+    if (typeof cfg.entryDir === "string" && cfg.entryDir.trim()) {
+      const candidate = path.resolve(dirPath, cfg.entryDir);
+      const rel = path.relative(dirPath, candidate);
+      if (!path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${path.sep}`)) {
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory()) {
+          effectiveRoot = candidate;
+        }
+      }
+    }
+  } catch { /* ignore invalid optional config during directory scan */ }
+
   let entries;
   try {
-    entries = fs.readdirSync(dirPath);
+    entries = fs.readdirSync(effectiveRoot);
   } catch {
     return null;
   }
   const set = new Set(entries);
   if (fs.existsSync(path.join(dirPath, ".dycard", "project.json"))) {
-    return { detectedKind: "douyin-interest-card", entryFile: ".dycard/project.json" };
+    return { detectedKind: "douyin-interest-card", entryFile: ".dycard/project.json", packageRoot: effectiveRoot, extraExcludes };
   }
   if (set.has("game.js") && set.has("game.json") && set.has("project.config.json")) {
-    return { detectedKind: "douyin-xiaozhan-standard", entryFile: "game.js" };
+    return { detectedKind: "douyin-xiaozhan-standard", entryFile: "game.js", packageRoot: effectiveRoot, extraExcludes };
   }
   const rbxl = entries.find((f) => f.endsWith(".rbxl") || f.endsWith(".rbxlx"));
-  if (rbxl) return { detectedKind: "roblox-place", entryFile: rbxl };
+  if (rbxl) return { detectedKind: "roblox-place", entryFile: rbxl, packageRoot: effectiveRoot, extraExcludes };
   const apk = entries.find((f) => f.endsWith(".apk"));
-  if (apk) return { detectedKind: "meta-apk", entryFile: apk };
-  if (set.has("project.godot")) return { detectedKind: "godot", entryFile: "project.godot" };
+  if (apk) return { detectedKind: "meta-apk", entryFile: apk, packageRoot: effectiveRoot, extraExcludes };
+  if (set.has("project.godot")) return { detectedKind: "godot", entryFile: "project.godot", packageRoot: effectiveRoot, extraExcludes };
   const laya = entries.find((f) => f.endsWith(".laya"));
-  if (laya) return { detectedKind: "laya", entryFile: laya };
-  if (fs.existsSync(path.join(dirPath, "ProjectSettings", "ProjectVersion.txt"))) {
-    return { detectedKind: "unity", entryFile: "ProjectSettings/ProjectVersion.txt" };
+  if (laya) return { detectedKind: "laya", entryFile: laya, packageRoot: effectiveRoot, extraExcludes };
+  if (fs.existsSync(path.join(effectiveRoot, "ProjectSettings", "ProjectVersion.txt"))) {
+    return { detectedKind: "unity", entryFile: "ProjectSettings/ProjectVersion.txt", packageRoot: effectiveRoot, extraExcludes };
   }
-  if (set.has("index.html")) return { detectedKind: "h5-web", entryFile: "index.html" };
+  const webEntry = findWebEntry(effectiveRoot);
+  if (webEntry) {
+    return {
+      detectedKind: "h5-web",
+      entryFile: webEntry,
+      packageRoot: path.dirname(path.join(effectiveRoot, webEntry)),
+      extraExcludes
+    };
+  }
   return null;
 }
 
@@ -1530,7 +1597,7 @@ function scanDirectoryForProjects(rootDir, { maxDepth = 2, includeSelf = true } 
     if (includeSelf || depth > 0) {
       const detected = quickDetectDirKind(dir);
       if (detected) {
-        const files = collectFiles(dir);
+        const files = collectFiles(detected.packageRoot || dir, { extraExcludes: detected.extraExcludes || new Set() });
         const totalBytes = files.reduce((s, f) => s + f.size, 0);
         const compatible = registry.platforms
           .filter((p) => p.acceptedProjectKinds.includes(detected.detectedKind))
@@ -2483,10 +2550,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
 
   // Tier A: Xiaohongshu Minitool (redapp CLI + minitool-zip-builder CSP audit & auto-externalize)
   if (platform.id === "xiaohongshu-widget") {
-    const sourceRoot =
-      inspection.detectedKind === "h5-web" && inspection.entryFile === "dist/index.html" && !config.entryDir
-        ? path.join(inspection.effectiveRoot, "dist")
-        : inspection.effectiveRoot;
+    const sourceRoot = inspection.webRoot || inspection.effectiveRoot;
     const autoExternalize = platCfg.autoExternalizeScripts !== false;
     const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), "xhs-stage-"));
     let audit;
@@ -3827,10 +3891,7 @@ async function handleXhsCommand(positionals, flags, registry, asJson) {
     const absProject = path.resolve(targetDir);
     const { data: cfg } = loadProjectConfig(absProject, flags.config);
     const inspection = inspectProject(absProject, cfg);
-    const sourceRoot =
-      inspection.detectedKind === "h5-web" && inspection.entryFile === "dist/index.html" && !cfg.entryDir
-        ? path.join(inspection.effectiveRoot, "dist")
-        : inspection.effectiveRoot;
+    const sourceRoot = inspection.webRoot || inspection.effectiveRoot;
     const rawSlug = cfg.title || inspection.inferredTitle || path.basename(absProject);
     const gameSlug = String(rawSlug).replace(/[^\w\u4e00-\u9fa5-]+/g, "_").replace(/^_+|_+$/g, "") || "game";
     const zipTarget = flags.out
@@ -4104,10 +4165,7 @@ async function handleXhsCommand(positionals, flags, registry, asJson) {
     const absProject = path.resolve(targetDir);
     const { data: cfg } = loadProjectConfig(absProject, flags.config);
     const inspection = inspectProject(absProject, cfg);
-    const sourceRoot =
-      inspection.detectedKind === "h5-web" && inspection.entryFile === "dist/index.html" && !cfg.entryDir
-        ? path.join(inspection.effectiveRoot, "dist")
-        : inspection.effectiveRoot;
+    const sourceRoot = inspection.webRoot || inspection.effectiveRoot;
     const extraExcludes = new Set(Array.isArray(cfg.exclude) ? cfg.exclude : []);
     const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), "xhs-dev-"));
     const audit = stageAndAuditXiaohongshuBundle(sourceRoot, stageDir, {

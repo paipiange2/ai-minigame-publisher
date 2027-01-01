@@ -1,5 +1,6 @@
 // node scripts/check-save-migration.mjs [--verify runs/migration-…] — separate from the corpus.
 import assert from "node:assert/strict";
+import { loadIdentityError } from "../.agents/skills/easygame/scripts/adapt/load-identity.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -249,10 +250,7 @@ function auditTrace(dir, trace, { platformId, steps, expected, local, offline = 
     if (trackTabs) assert.equal(load.tab, tab, `${at}: wrong reopen tab`);
     else assert.equal(load.tab, undefined, `${at}: unexpected reopen tab`);
     assert.equal(load.navigationType, i && !reopen ? "reload" : "navigate", `${at}: wrong navigation type`);
-    for (const key of ["timeOrigin", "gameTimeOrigin"])
-      assert.ok(Number.isFinite(load[key]) && load[key] > (i ? trace.loads[i-1][key] : 0), `${at}: stale ${key}`);
-    assert.ok(trace.embedded ? load.gameTimeOrigin > load.timeOrigin : load.gameTimeOrigin === load.timeOrigin,
-      `${at}: wrong game document`);
+    assert.equal(loadIdentityError(trace.loads,i,trace.embedded),undefined,at);
     assert.deepEqual(load.events, expectedEvents, `${at}: unexpected events`);
     const shot = i ? `${reopen ? "reopen" : "reload"}-${load.step}.png` : "start.png";
     assert.equal(load.screenshot, shot, `${at}: wrong screenshot`);

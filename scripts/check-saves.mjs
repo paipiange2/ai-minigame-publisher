@@ -1,5 +1,6 @@
 // node scripts/check-saves.mjs [--verify runs/saves-…] — separate from the corpus.
 import assert from "node:assert/strict";
+import { loadIdentityError } from "../.agents/skills/easygame/scripts/adapt/load-identity.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,8 +60,7 @@ function auditLoads(dir, trace) {
     if(reopen) tab++;
     if(extended) assert.equal(load.tab,tab);
     assert.equal(load.navigationType, i && !reopen ? "reload" : "navigate");
-    for (const key of ["timeOrigin","gameTimeOrigin"])
-      assert.ok(load[key] > (i ? trace.loads[i-1][key] : 0), `${platformId}: stale ${key} at ${load.step}`);
+    assert.equal(loadIdentityError(trace.loads,i,trace.embedded),undefined);
     assert.deepEqual(load.events, events);
     assert.equal(load.screenshot, i ? `${reopen?"reopen":"reload"}-${load.step}.png` : "start.png");
     assert.ok(fs.statSync(path.join(dir, load.screenshot)).size > 0);

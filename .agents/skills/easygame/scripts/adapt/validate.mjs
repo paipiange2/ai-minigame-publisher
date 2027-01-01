@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { inflateRawSync } from "node:zlib";
+import { randomUUID } from "node:crypto";
+import { loadIdentityError } from "./load-identity.mjs";
 import { fail, inside, inventory } from "./snapshot.mjs";
 import { executableScript, htmlScripts, maskInertHtml, scriptSrc } from "./html-scripts.mjs";
 import { crazyMock, crazySdk, checkCrazy } from "./crazygames.mjs";
@@ -300,27 +302,34 @@ async function readStorage(surface) {
     const listed = typeof indexedDB.databases === "function" ? await indexedDB.databases() : [];
     for (const { name, version } of listed.filter(db => db.name).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const db = await new Promise((resolve, reject) => {
-        const request = indexedDB.open(name, version);
+        // A game can delete or replace a DB between enumeration and open.
+        // Snapshot collection must never recreate or upgrade it.
+        const request = indexedDB.open(name);
+        request.onupgradeneeded = () => request.transaction.abort();
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       });
-      const stores = [];
-      for (const store of [...db.objectStoreNames].sort()) {
-        const rows = await new Promise((resolve, reject) => {
-          const rows = [];
-          const cursor = db.transaction(store, "readonly").objectStore(store).openCursor();
-          cursor.onsuccess = () => {
-            const current = cursor.result;
-            if (!current) return resolve(rows);
-            rows.push(encodeRow(current));
-            current.continue();
-          };
-          cursor.onerror = () => reject(cursor.error);
+      try {
+        if (db.version !== version) throw new Error("IndexedDB version changed during snapshot");
+        const names = [...db.objectStoreNames].sort();
+        const stores = names.map(store => [store, []]);
+        // One transaction keeps a checkpoint and its backup consistent.
+        if (names.length) await new Promise((resolve,reject) => {
+          const tx = db.transaction(names, "readonly");
+          tx.oncomplete = () => resolve();
+          tx.onabort = () => reject(tx.error || new Error("IndexedDB snapshot aborted"));
+          for (const [store, rows] of stores) {
+            const cursor = tx.objectStore(store).openCursor();
+            cursor.onsuccess = () => {
+              const current = cursor.result;
+              if (!current) return;
+              rows.push(encodeRow(current));
+              current.continue();
+            };
+          }
         });
-        stores.push([store, rows]);
-      }
-      db.close();
-      result.indexedDB.push([name, stores]);
+        result.indexedDB.push([name, stores, db.version]);
+      } finally { db.close(); }
     }
     return result;
   });
@@ -330,6 +339,7 @@ async function readStorage(surface) {
   return {
     localStorage: Object.fromEntries(raw.localStorage),
     sessionStorage: Object.fromEntries(raw.sessionStorage),
+    ...(raw.indexedDB.length ? {indexedDBVersions:Object.fromEntries(raw.indexedDB.map(([name,,version])=>[name,version]))} : {}),
     indexedDB: Object.fromEntries(raw.indexedDB.map(([name, stores]) =>
       [name, Object.fromEntries(stores.map(([store, rows]) => [store, decodeRows(rows)]))]))
   };
@@ -470,6 +480,7 @@ async function runSteps(page, steps, trace, demo = false) {
     if (userInput(action) && record.before !== record.actual) changed = true;
     if (trace.crazy) record.events=trace.events.slice();
     record.status = "passed";
+    if (page.recordStep) await page.recordStep();
   }
   if (!changed && !demo) {
     const index = steps.findIndex(s=>userInput(actionOf(s)));
@@ -603,7 +614,7 @@ function scriptLocation(err) {
 }
 
 // Serve bytes from the unpacked archive only. No localhost access or live SDK calls.
-export async function replay(browser, root, config, evidence, platformId = "source") {
+export async function replay(browser, root, config, evidence, platformId = "source", recorder = null) {
   if (!browser) return { status:"not_run", reason:"未安装可选的 playwright-core 与 Chromium" };
   const tree = inventory(root);
   const steps = config?.adapt?.replay;
@@ -616,7 +627,7 @@ export async function replay(browser, root, config, evidence, platformId = "sour
   if (platformId==="taptap-play" && orientation!==undefined && ![0,1].includes(orientation))
     fail("INVALID_ORIENTATION","TapTap 屏幕方向应为 0（横屏）或 1（竖屏）");
   const landscape=platformId==="taptap-play" && orientation===0;
-  const run = { browser, root, tree, steps, demo, platformId, crazy, landscape, seed };
+  const run = { browser, root, tree, steps, demo, platformId, crazy, landscape, seed, recorder };
   const result = await replayOnce(run,evidence);
   if ((platformId === "youtube-playables" || crazy || platformId==="telegram-miniapp") && result.status === "passed") {
     // Exercise the very same package in a fresh context without the host SDK.
@@ -632,7 +643,7 @@ function gameSurface(page,frame) {
     waitForFunction:frame.waitForFunction.bind(frame),waitForTimeout:frame.waitForTimeout.bind(frame)};
 }
 
-async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy, landscape, seed }, evidence, offline = false) {
+async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy, landscape, seed, recorder }, evidence, offline = false) {
   fs.mkdirSync(evidence, {recursive:true});
   const embedded=platformId==="itch-io";
   const viewport = landscape ? {width:844,height:390} : { width:390, height:844 };
@@ -667,7 +678,14 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
       seed = validateSeed(seed);
       trace.seed = seed;
     }
-    if (steps?.some(s=>s.reload || s.reopen)) trace.loads = [];
+    const documentKey=randomUUID();
+    if (steps?.some(s=>s.reload || s.reopen)) {
+      trace.loads = [];
+      await ctx.addInitScript(key=>{
+        const bytes=crypto.getRandomValues(new Uint8Array(16));
+        Object.defineProperty(document,key,{value:Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("")});
+      },documentKey);
+    }
     const trackTabs=steps?.some(s=>s.reopen);
     let tab=1;
     let page = await newGamePage();
@@ -783,28 +801,50 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
       Object.assign(surface,gameSurface(page,frame));
       const load = trace.loads?.at(-1);
       if (load) {
-        Object.assign(load,await page.evaluate(()=>({
+        Object.assign(load,await page.evaluate(key=>({
           navigationType:performance.getEntriesByType("navigation")[0]?.type,
-          timeOrigin:performance.timeOrigin
-        })));
-        load.gameTimeOrigin = embedded ? await frame.evaluate(()=>performance.timeOrigin) : load.timeOrigin;
-        if (previous && (load.navigationType !== (action==="reload"?"reload":"navigate") || load.timeOrigin <= previous.timeOrigin ||
-            load.gameTimeOrigin <= previous.gameTimeOrigin)) throw new Error("未检测到顶层页面与游戏文档重载");
+          timeOrigin:performance.timeOrigin,documentId:document[key]
+        }),documentKey));
+        const game=embedded ? await frame.evaluate(key=>({
+          timeOrigin:performance.timeOrigin,documentId:document[key]
+        }),documentKey) : load;
+        load.gameTimeOrigin=game.timeOrigin;
+        load.gameDocumentId=game.documentId;
+        const problem=loadIdentityError(trace.loads,trace.loads.length-1,embedded);
+        if (problem || load.navigationType !== (action==="reload"?"reload":"navigate"))
+          throw new Error(`未检测到顶层页面与游戏文档重载：${problem || "navigation type"}`);
       }
       checkErrors();
     }
     if (seed) await seedStorage(page, seed, seedUrl);
     await navigate();
     await surface.capture();
+    if (recorder) {
+      await recorder.start(() => surface.topPage);
+      // Only pace replays whose game clock is paused. Real-time assertions
+      // must not wait for an artificial cut between inputs.
+      const pacedSteps=demo ? 12 : steps?.some(s=>s.advanceMs) ? steps.length : 0;
+      surface.recordStep = () => recorder.frame(pacedSteps);
+    }
     replaying = true;
     const interaction = demo ? await exerciseDemo(surface,evidence,trace) : await exercise(surface,steps,evidence,trace);
     replaying = false;
+    if (recorder) await recorder.finish(Boolean(interaction));
     checkErrors();
     await page.setViewportSize(landscape?{width:800,height:360}:{width:360,height:800});
     await captureFrame(surface,path.join(evidence,"compact.png"));
     const title = await surface.title();
     await finishLoad();
     if (!offline && crazy) checkCrazy(trace,steps);
+    // Without reload/reopen steps there is no per-load snapshot, so the final
+    // read is the only proof of retained storage. A failed read must not seal.
+    if (seed && !trace.loads) {
+      try { trace.storage = await readStorage(surface); }
+      catch (err) {
+        trace.storageError = err.message;
+        throw diagnostic("STORAGE_SNAPSHOT_FAILED", `最终存档快照读取失败：${err.message}`, entry);
+      }
+    }
     trace.status = interaction ? "passed" : "not_run";
     return {status:trace.status, reason:interaction?undefined:"首屏已显示，暂无可验证的交互脚本", boot:true,
       environment:"browser", embedded, viewport, sdk:trace.environment==="mock-sdk"?"simulated":undefined,
@@ -818,7 +858,8 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
     trace.error = { code:problem.code, message:problem.message, location:problem.location };
     throw Object.assign(problem,{ platformId, phase:"validating" });
   } finally {
-    if (seed && surface?.evaluate) {
+    recorder?.stop();
+    if (seed && surface?.evaluate && trace.storage === undefined && !trace.storageError) {
       try { trace.storage = await readStorage(surface); }
       catch (err) { trace.storageError = err.message; }
     }

@@ -42,6 +42,8 @@ if (process.platform === "win32") {
 
 const installed = path.join(profile, skill, "scripts");
 assert.ok(fs.statSync(path.join(installed, "../references/adapt-v3.md")).size);
+assert.ok(fs.statSync(path.join(installed, "../references/studio-v33.md")).size);
+const version = fs.readFileSync(path.join(installed,'../SKILL.md'),'utf8').match(/^version: (.+)$/m)[1];
 // Exercise the public launcher, including startup and profile migration, in
 // the disposable user account. Tests of createStudioServer alone bypass it.
 run(process.execPath, ["--input-type=module", "-e", `
@@ -49,14 +51,24 @@ run(process.execPath, ["--input-type=module", "-e", `
   const { server, url } = await startStudioServer({ openBrowser: false, workspaceDir: process.cwd(), port: 0 });
   try {
     const response = await fetch(url);
-    if (!response.ok || !(await response.text()).includes("adaptHistory")) throw Error("Studio missing V3 controls");
+    const html = await response.text();
+    if (!response.ok || !['adaptHistory','publishJobs','checkEnvironment','promoRun','promoCheck'].every(id=>html.includes(id)))
+      throw Error('Studio missing V3 controls');
+    const state = await (await fetch(url+'/api/state')).json();
+    if (state.version !== ${JSON.stringify(version)}) throw Error('Unexpected Studio version');
   } finally { server.close(); }
 `]);
 const cli = (name, args, codes) => JSON.parse(run(process.execPath,
   [path.join(installed, `${name}.mjs`), ...args, "--json"], codes));
 fs.cpSync(path.join(root, "tests/fixtures/portable"), path.join(cwd, "game"), { recursive: true });
+assert.equal(cli('publish',['version']).version,version);
 cli("publish", ["list"]);
 cli("publish", ["inspect", "game"]);
+const check = cli('publish',['preflight','game','--platforms','itch-io,crazygames']);
+assert.equal(check.check.rows.length,2);
+const kit = cli('publish',['promo','game','--parts','copy','--languages','zh-CN,en']);
+assert.deepEqual(Object.keys(kit.copy),['zh-CN','en']);
+assert.ok(fs.statSync(path.join(kit.output,'materials.zip')).size);
 cli("publish", ["pack", "game", "--platforms", "itch-io", "--out", "legacy"]);
 assert.ok(fs.statSync(path.join(cwd, "legacy/publish-report.json")).size);
 const targets = ["itch-io", "taptap-play"];

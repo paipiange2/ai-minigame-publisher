@@ -34,6 +34,12 @@ Ubuntu 24.04.5（WSL2，Node 22.14.0，同版本 Chromium）独立构建并回�
 
 只读对比 Windows 与 Ubuntu 的冻结归档摘要、每步结果、导航、事件和离线覆盖：`node scripts/audit-async.mjs runs/async-ai-0JetZ7 runs/reef-resume-lr3grX runs/saves-qaKIgN runs/eg-tab-linux`。本次[汇总](../runs/eg-tab-comparison.json)每系统主回放 253 步，离线 93 步另计，3 组丢档负例不计作平台通过数。
 
+## V3.2 / V3.3 与封存门禁双系统复验
+
+2027-01-02，Windows（Node 24.22.2）与 Ubuntu 24.04.5 WSL（非 root 用户，Node 22.14.0，同版本 Chromium）对 v3.2 发布任务中心、v3.3 素材与体检及 `adapt.seed` 最终快照封存门禁做同批验证。两者 `node --test --test-concurrency=2 tests/*.test.mjs` 均 175 通过、1 项既有跳过（`adapt-deep` 需额外深度回放夹具）；Linux 侧额外真实执行 ffmpeg 编码断言。双系统独立安装均通过。证据：[Windows 全量](../runs/v33-gate-win-suite.log)、[Windows 安装](../runs/v33-gate-install-win.log)、[Linux 全套](../runs/eg-v33-linux/suite.log)、[Linux 安装](../runs/eg-v33-linux/install.log)。
+
+Linux 另行通过：`check-saves` 6/6（3 个丢档负例被拦截）、`check-save-races` 3 个竞态负例被拦截且原包仍可 18 步回放、`check-save-migration` 6 端 + 9 场景 + 2 负例、`check-save-recovery` 6/6、`compat` 22/22 构建启动交互（12 verified、10 待官方环境）。日志与报告在 [runs/eg-v33-linux](../runs/eg-v33-linux/)。新门禁：无 reload/reopen 步骤的 seed 回放若最终快照读取失败，以 `STORAGE_SNAPSHOT_FAILED` 拒绝且不封存，已有交互错误仍为主错误。仍为本地浏览器测试，不代表平台审核。
+
 ## 样本与边界
 
 | 主类 | 数量 | 清单与证据 |

@@ -77,6 +77,20 @@ test("reload accepts unchanged assertions, variable asset counts and platform-sp
   auditTrace(replayTrace(),null);
 });
 
+test("a host clock rollback needs independent fresh documents, never just a negative delta",()=>{
+  const trace=replayTrace();
+  Object.assign(trace.loads[2],{timeOrigin:50,gameTimeOrigin:54});
+  assert.throws(()=>auditTrace(trace),/timeOrigin/);
+  trace.loads.forEach((l,i)=>Object.assign(l,{documentId:String(2*i).repeat(32),gameDocumentId:String(2*i+1).repeat(32)}));
+  auditTrace(trace);
+  for(const bad of [{documentId:trace.loads[0].documentId},{gameDocumentId:trace.loads[1].gameDocumentId},
+    {documentId:undefined},{gameDocumentId:"stale"},{gameTimeOrigin:205},{timeOrigin:101,gameTimeOrigin:105}]) {
+    const copy=structuredClone(trace);
+    Object.assign(copy.loads[2],bad);
+    assert.throws(()=>auditTrace(copy),/document|timeOrigin/);
+  }
+});
+
 test("a refresh or reused tab cannot satisfy the reopen contract",()=>{
   const trace=replayTrace();
   delete trace.steps[1].reload;

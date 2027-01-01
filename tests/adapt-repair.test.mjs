@@ -288,11 +288,13 @@ again.onclick=()=>{
   assert.equal(inventory(input).sha,original);
 });
 
-for(const operation of ["await","awaitAll"])
-test(`a rejected delayed loader after ${operation} remains a failure and is never retried or sealed`,async t=>{
+for(const producer of ["loadPalette()", "[0,1].map(loadPalette)", "[0,1].map(async i=>loadPalette(i))",
+  "[loadPalette(0), loadPalette(1)]"])
+test(`a delayed rejection in ${producer} remains a failure and is never retried or sealed`,async t=>{
   if(!await browserAvailable(t)) return;
+  const batch=producer.startsWith("[");
+  const operation=batch?"awaitAll":"await";
   const {input,settings,requests}=await mock(t,()=>({operation}));
-  const batch=operation==="awaitAll";
   fs.appendFileSync(path.join(input,"src/main.js"),`
 async function loadPalette(layer) {
   if (layer===0) return {colors:["1"]};
@@ -301,7 +303,7 @@ async function loadPalette(layer) {
 }
 if(document.querySelector("meta[name=easygame-target]")) {
   document.querySelector("#star").onclick=async () => {
-    const palette = ${batch?"[0,1].map(loadPalette)":"loadPalette()"};
+    const palette = ${producer};
     counter.value = palette${batch?"[0]":""}.colors.join("");
   };
 }`);

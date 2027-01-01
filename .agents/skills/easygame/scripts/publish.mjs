@@ -19,6 +19,8 @@ import { confirmRelease, claimSubmission, deliveryResult, remoteReceipt, validat
 import { prepareTapAudit } from "./adapt/taptap.mjs";
 import { fail, store } from "./adapt/snapshot.mjs";
 
+import { VERSION, summarize, resultBucket, environmentChecks } from './publish-health.mjs';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SKILL_ROOT = path.resolve(__dirname, "..");
@@ -146,6 +148,34 @@ function collectFiles(rootDir, { extraExcludes = new Set(), skipAbsDir = null } 
 
   walk(rootDir, "");
   return files;
+}
+
+// Include effective assets outside entryDir (icons, covers, native builds) as well as
+// project files. File lengths and names frame each digest; timestamps are irrelevant.
+export async function publishDigest(projectDir, config) {
+  const hash = crypto.createHash('sha256').update(JSON.stringify(config));
+  const root = path.resolve(projectDir, config.entryDir || '.');
+  const files = new Set(collectFiles(projectDir).map(f => f.absPath));
+  if (root !== projectDir) for (const f of collectFiles(root)) files.add(f.absPath);
+  for (const cfg of [config, ...Object.values(config.platforms || {})]) {
+    for (const key of ['cover','icon','poster','firstScreen','apkPath','placeFile']) {
+      if (typeof cfg?.[key] !== 'string') continue;
+      const file = path.resolve(['apkPath','placeFile'].includes(key) ? root : projectDir, cfg[key]);
+      if (fs.statSync(file, {throwIfNoEntry:false})?.isFile()) files.add(file);
+    }
+  }
+  for (const name of ['.dycard/project.json','.douyin-interact-bridge-cli/project.json']) {
+    const file = path.join(projectDir,name);
+    if (fs.existsSync(file)) files.add(file);
+  }
+  for (const file of [...files].sort()) {
+    hash.update(JSON.stringify(path.relative(projectDir,file)));
+    const fileHash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(file);
+    for await (const chunk of stream) fileHash.update(chunk);
+    hash.update(fileHash.digest());
+  }
+  return hash.digest('hex');
 }
 
 export function createZipFromDir(sourceDir, outputZipPath, { extraExcludes = new Set(), skipAbsDir = null, prefixDir = "", reproducible = false } = {}) {
@@ -1677,7 +1707,7 @@ function probePlatformAuth(platform, binPath, cache) {
   return { status: "web_portal", loggedIn: null, detail: "网页后台登录" };
 }
 
-function runDoctor(registry, platforms, { checkAuth = false } = {}) {
+export function runDoctor(registry, platforms, { checkAuth = false, configuredKeys = [] } = {}) {
   const authCache = {};
   const results = platforms.map((p) => {
     const primaryBin = p.cli?.primary
@@ -1690,7 +1720,7 @@ function runDoctor(registry, platforms, { checkAuth = false } = {}) {
     const envStatus = {};
     const missingEnv = [];
     for (const key of p.requiredEnv || []) {
-      const present = Boolean(process.env[key] && String(process.env[key]).trim().length > 0);
+      const present = configuredKeys.includes(key) || Boolean(process.env[key]?.trim());
       envStatus[key] = present ? "set" : "missing";
       if (!present) missingEnv.push(key);
     }
@@ -1887,7 +1917,7 @@ function appendPublishHistory(outDir, report, config) {
       platformId: r.platformId,
       name: r.name,
       tier: r.tier,
-      status: r.status,
+      status: r.status, bucket: r.bucket,
       appId: r.appId || null,
       previewUrl,
       qrCodePath: r.qrCodePath || null,
@@ -2224,7 +2254,11 @@ function writeLaunchpadHtml(outDir, report, config) {
   const version = config.version || "1.0.0";
 
   const statusMeta = {
-    submitted: { label: "已提审/已发布", cls: "ok" },
+    unknown: { label: "结果不明，请核对回执", cls: "warn" },
+    blocked: { label: "待处理", cls: "warn" },
+    awaitingPreview: { label: "待真机预览确认", cls: "warn" },
+    live: { label: "已上线", cls: "ok" },
+    submitted: { label: "已提交", cls: "ok" },
     uploaded: { label: "已上传草稿/预览", cls: "ok" },
     packaged: { label: "已打标准包（待网页上传）", cls: "pack" },
     manual_handoff: { label: "已生成工作台交接包", cls: "handoff" },
@@ -2238,7 +2272,7 @@ function writeLaunchpadHtml(outDir, report, config) {
   };
 
   const cardsHtml = report.results.map((r) => {
-    const meta = statusMeta[r.status] || { label: r.status, cls: "muted" };
+    const meta = statusMeta[r.bucket] || statusMeta[r.status] || { label: r.status, cls: "muted" };
     const zipPath = r.artifact?.zipPath || "";
     const portalUrl = r.portalUrl || "";
     const warns = Array.isArray(r.warnings) ? r.warnings : [];
@@ -2321,9 +2355,9 @@ function writeLaunchpadHtml(outDir, report, config) {
     </div>
     <div class="stats">
       <div class="stat">总计：<strong>${report.summary.total}</strong></div>
-      <div class="stat">已上传/提审：<strong>${report.summary.uploaded + report.summary.submitted}</strong></div>
+      <div class="stat">已上线 / 已提交 / 已上传：<strong>${report.summary.live} / ${report.summary.submitted} / ${report.summary.uploaded}</strong></div>
       <div class="stat">标准包/交接包：<strong>${report.summary.packaged + report.summary.manualHandoff}</strong></div>
-      <div class="stat">待配置/CLI：<strong>${report.summary.blocked}</strong></div>
+      <div class="stat">待处理 / 失败 / 待核对：<strong>${report.summary.blocked + report.summary.awaitingPreview + report.summary.ready} / ${report.summary.failed} / ${report.summary.unknown}</strong></div>
     </div>
   </header>
   <div class="grid">${cardsHtml}</div>
@@ -2360,6 +2394,7 @@ document.querySelectorAll('[data-copy]').forEach(btn => {
 // ============================================================================
 
 async function executeForPlatform(platform, { inspection, config, outRoot, mode, execute, confirmSubmit, canvasRelease, preparedArtifact, recheck, previewConfirmedFlag = false }) {
+  const checkInput = preparedArtifact ? undefined : recheck;
   const platOutDir = path.join(outRoot, platform.id);
   const platCfg = (config.platforms && config.platforms[platform.id]) || {};
   const extraExcludes = new Set(Array.isArray(config.exclude) ? config.exclude : []);
@@ -2657,7 +2692,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
           lastResult: null
         };
 
-    const uploadAssetIfNeeded = (role, filePath, uploadType, expectedSha256 = null) => {
+    const uploadAssetIfNeeded = async (role, filePath, uploadType, expectedSha256 = null) => {
       const absFile = path.resolve(filePath);
       const sha256 = expectedSha256 || crypto.createHash("sha256").update(fs.readFileSync(absFile)).digest("hex");
       const cached = session.files?.[role];
@@ -2666,6 +2701,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
         return { ok: true, data: cached };
       }
       // Note: redapp upload NEVER accepts --source
+      await checkInput?.();
       const up = runRedappTwoPhaseWrite(
         binPath,
         ["upload", "--file", absFile, "--type", uploadType, ...envArgs, ...apiBaseArgs],
@@ -2694,7 +2730,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     };
 
     // 4) Upload (or reuse) ZIP package
-    const pkgUp = uploadAssetIfNeeded("pkg", zipInfo.zipPath, "pkg", zipInfo.sha256);
+    const pkgUp = await uploadAssetIfNeeded("pkg", zipInfo.zipPath, "pkg", zipInfo.sha256);
     if (!pkgUp.ok) {
       return {
         platformId: platform.id,
@@ -2720,7 +2756,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     if (resolvedIconPath && fs.existsSync(resolvedIconPath)) {
       const iconCheck = validateXiaohongshuImage(resolvedIconPath, "icon");
       if (iconCheck.ok) {
-        const iconUp = uploadAssetIfNeeded("icon", resolvedIconPath, "image");
+        const iconUp = await uploadAssetIfNeeded("icon", resolvedIconPath, "image");
         if (iconUp.ok) {
           iconFileId = iconUp.data.fileId;
         } else if (confirmSubmit) {
@@ -2747,7 +2783,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     const existingPreview = session.previewReview;
     const targetAppId = platCfg.appId ? String(platCfg.appId).trim() : null;
     const previewAlreadyExisted = Boolean(
-      existingPreview &&
+      existingPreview && existingPreview.status === 'awaiting_user' &&
       existingPreview.pkgSha256 === zipInfo.sha256 &&
       (existingPreview.targetAppId || null) === targetAppId &&
       existingPreview.previewUrl &&
@@ -2755,6 +2791,10 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       fs.existsSync(existingPreview.qrCodePath)
     );
 
+    if (session.lastResult?.status === 'unknown' && existingPreview?.pkgSha256 === zipInfo.sha256) {
+      return {platformId:platform.id, name:platform.name, tier:platform.tier, status:'unknown',
+        reason:'上次送审回执不明。请先使用 xhs status 核对，避免重复提交。'};
+    }
     if (!previewAlreadyExisted) {
       const previewPayload = {
         pkgFileId: pkgUp.data.fileId,
@@ -2775,6 +2815,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       const previewJsonPath = path.join(platOutDir, "preview.json");
       fs.writeFileSync(previewJsonPath, JSON.stringify(previewPayload, null, 2) + "\n", "utf8");
       const qrOutPath = path.join(platOutDir, `preview-qr-${zipInfo.sha256.slice(0, 8)}-${Date.now()}.png`);
+      await checkInput?.();
       const prevRun = runRedappTwoPhaseWrite(
         binPath,
         ["preview", "--source", source, ...envArgs, ...apiBaseArgs, "--file", previewJsonPath],
@@ -2819,6 +2860,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
         tier: platform.tier,
         portalUrl: platform.portalUrl,
         status: "uploaded",
+        previewConfirmationRequired: true,
         artifact: zipInfo,
         previewUrl: session.previewReview.previewUrl,
         qrCodePath: session.previewReview.qrCodePath,
@@ -2914,13 +2956,13 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
 
     // Upload (or reuse) icon & cover
     if (!iconFileId) {
-      const iconUp = uploadAssetIfNeeded("icon", resolvedIconPath, "image");
+      const iconUp = await uploadAssetIfNeeded("icon", resolvedIconPath, "image");
       if (!iconUp.ok) {
         return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", artifact: zipInfo, sessionPath, steps, warnings: xhsWarnings, reason: iconUp.reason };
       }
       iconFileId = iconUp.data.fileId;
     }
-    const coverUp = uploadAssetIfNeeded("cover", resolvedCoverPath, "image");
+    const coverUp = await uploadAssetIfNeeded("cover", resolvedCoverPath, "image");
     if (!coverUp.ok) {
       return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", artifact: zipInfo, sessionPath, steps, warnings: xhsWarnings, reason: coverUp.reason };
     }
@@ -2981,8 +3023,8 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     }
 
     // Mandatory phone QR preview confirmation gate (enforced by redapp-cli workflow!)
-    const userConfirmedPreview = Boolean(previewConfirmedFlag || platCfg.previewConfirmed === true);
-    if (!previewAlreadyExisted || !userConfirmedPreview) {
+    const userConfirmedPreview = previewConfirmedFlag === true;
+    if (!previewAlreadyExisted || !userConfirmedPreview || session.previewReview.status !== "awaiting_user") {
       return {
         platformId: platform.id,
         name: platform.name,
@@ -3003,6 +3045,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     }
 
     // Execute final submit --confirm <planHash>
+    await checkInput?.();
     const subConfirmRes = runCommandSafe(
       binPath,
       ["submit", "--source", source, ...envArgs, ...apiBaseArgs, "--file", submitJsonPath, "--confirm", subDryParsed.result.plan.planHash, "--agent"],
@@ -3182,13 +3225,14 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
         reason: "环境变量 ROBLOX_API_KEY 未设置。"
       };
     }
+    await checkInput?.();
     const resp = await uploadRobloxPlace({ universeId, placeId, placeFilePath, versionType, apiKey: process.env.ROBLOX_API_KEY });
     return {
       platformId: platform.id,
       name: platform.name,
       tier: platform.tier,
       portalUrl: platform.portalUrl,
-      status: resp.ok ? (confirmSubmit ? "submitted" : "uploaded") : "failed",
+      status: resp.ok ? (confirmSubmit ? "live" : "uploaded") : "failed",
       manifestPath,
       versionType,
       httpStatus: resp.statusCode,
@@ -3304,6 +3348,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     if (platform.id === "taptap-play" && (platCfg.screenOrientation === 0 || platCfg.screenOrientation === 1)) {
       uploadArgs.push("--screen-orientation", String(platCfg.screenOrientation));
     }
+    await checkInput?.();
     const upRes = runCommandSafe(binPath, uploadArgs, { cwd: path.dirname(zipInfo.zipPath), timeoutMs: 300000 });
     steps.push({ step: uploadCmd, ...upRes });
     if (upRes.exitCode !== 0 || (preparedArtifact && remoteReceipt(upRes, uploadCmd).status !== "uploaded")) {
@@ -3344,6 +3389,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
         "--idempotency-key", versionKey,
         "--yes", "--json"
       ];
+      await checkInput?.();
       const verRes = runCommandSafe(binPath, verArgs, { cwd: platOutDir, timeoutMs: 300000 });
       steps.push({ step: "package-management +create-mini-app-version", ...verRes });
       if (verRes.exitCode !== 0) {
@@ -3391,6 +3437,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
         });
         if (stopped) return stopped;
       }
+      await checkInput?.();
       const subRes = runCommandSafe(
         binPath,
         ["audit:submit", "--dev-id", devId, "--app-id", appId, "--data", "@audit-submit.json", "--yes", "--json"],
@@ -3483,6 +3530,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       "--yes",
       "--json"
     ];
+    await checkInput?.();
     const subRes = runCommandSafe(binPath, subArgs, { cwd: platOutDir, timeoutMs: 300000 });
     steps.push({ step: "app submit-review", ...subRes });
     return {
@@ -3526,6 +3574,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     if (confirmSubmit) args.push("--yes");
     args.push("--json");
 
+    await checkInput?.();
     const res = runCommandSafe(binPath, args, { cwd: inspection.projectDir, timeoutMs: 300000 });
     const needsAuth = res.exitCode !== 0 && /login|未登录|过期|auth/i.test(`${res.stdout}\n${res.stderr}`);
     return {
@@ -3578,6 +3627,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       uploadArgs.push("--first-screen", path.resolve(inspection.projectDir, platCfg.firstScreen));
     }
 
+    await checkInput?.();
     const uploadRes = runCommandSafe(binPath, uploadArgs, { timeoutMs: 300000 });
     steps.push({ step: "upload", ...uploadRes });
     if (uploadRes.exitCode === 4) {
@@ -3588,6 +3638,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     }
 
     if (confirmSubmit && !platCfg.pcMode) {
+      await checkInput?.();
       const pubRes = runCommandSafe(binPath, ["publish", inspection.projectDir, "--json"]);
       steps.push({ step: "publish", ...pubRes });
       return {
@@ -3634,6 +3685,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       if (Array.isArray(platCfg.scenes) && platCfg.scenes.length > 0) {
         subArgs.push("--scenes", platCfg.scenes.join(","));
       }
+      await checkInput?.();
       const subRes = runCommandSafe(binPath, subArgs, { cwd: inspection.projectDir });
       steps.push({ step: "publish-submit", ...subRes });
       return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: subRes.exitCode === 0 ? "submitted" : "failed", steps, warnings };
@@ -3663,6 +3715,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     }
     const channel = String(platCfg.channel || "alpha");
     const notes = String(platCfg.releaseNotes || `Release ${config.version || "1.0.0"}`);
+    await checkInput?.();
     const res = runCommandSafe(
       binPath,
       ["upload-gear-build", "--app_id", appId, "--app_secret", appSecret, "--apk", apkPath, "--channel", channel, "--notes", notes],
@@ -3720,6 +3773,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
 
     const pushArgs = ["push", zipInfo.zipPath, targetSpec];
     if (config.version) pushArgs.push("--userversion", String(config.version));
+    await checkInput?.();
     const res = runCommandSafe(binPath, pushArgs, { cwd: platOutDir, timeoutMs: 300000 });
     const needsAuth = res.exitCode !== 0 && /login|api key|credential|unauthorized/i.test(`${res.stdout}\n${res.stderr}`);
     return {
@@ -4108,6 +4162,7 @@ function printHumanList(registry) {
 }
 
 function printHumanDoctor(report) {
+  for (const c of report.environment || []) console.log(`${c.ok ? "✓" : "!"} ${c.name}: ${c.detail}${c.ok ? "" : " · " + c.fix}`);
   console.log(`环境诊断 | Node ${report.nodeVersion} | ${report.os} | authChecked=${Boolean(report.authChecked)}`);
   for (const p of report.platforms) {
     const authTag = p.auth
@@ -4123,6 +4178,7 @@ function printHumanRunReport(report) {
     console.log(`冻结版本: ${report.releaseId}\n${JSON.stringify(report.metadata)}\n${JSON.stringify(report.destinations)}`);
     if (report.scope) console.log(`确认有效至 ${new Date(report.expiresAt).toISOString()} | --scope ${report.scope}`);
   }
+  console.log(`已上线 ${report.summary.live} · 已提交 ${report.summary.submitted} · 已上传 ${report.summary.uploaded} · 待操作 ${report.summary.pending} · 失败 ${report.summary.failed} · 待核对 ${report.summary.unknown}`);
   console.log(`执行模式: ${report.mode} | execute=${report.execute} | confirmSubmit=${report.confirmSubmit}`);
   console.log(`项目: ${report.inspection.projectDir} (${report.inspection.detectedKind}, ${report.inspection.totalSizeMB} MB)`);
   console.log(`输出目录: ${report.outDir}`);
@@ -4141,14 +4197,20 @@ async function main() {
     const { command, positionals, flags } = parseArgs(process.argv.slice(2));
     asJson = Boolean(flags.json);
     const registry = loadRegistry();
+    if ((flags.version && command === "help") || command === 'version') {
+      console.log(asJson ? JSON.stringify({version:VERSION}) : VERSION);
+      return;
+    }
     if (command === "help" || flags.help) {
       console.log([
-        "AI Mini-Game Multi-Platform Publisher (publish.mjs)",
+        `EasyGame ${VERSION} — AI Mini-Game Multi-Platform Publisher (publish.mjs)`,
         "",
         "用法:",
+        "  node publish.mjs preflight <projectDir> [--platforms a,b | --preset name] [--auth] [--json]",
+        "  node publish.mjs promo <projectDir> [--parts check,copy,art,video] [--languages zh-CN,en,ja,ko,es,fr] [--seconds 6] [--ai off|copy|image|both] [--image-model name] [--style text] [--json]",
         "  node publish.mjs studio [--workspace <dir>] [--port 4173] [--no-open]",
         "  node publish.mjs list [--json]",
-        "  node publish.mjs doctor [--platforms a,b | --preset name] [--auth] [--json]",
+        "  node publish.mjs doctor [--platforms a,b | --preset name] [--auth] [--environment] [--json]",
         "  node publish.mjs setup  [--platforms a,b | --preset name] [--yes] [--json]",
         "  node publish.mjs login  [--platforms a,b | --preset name] [--dry-run] [--json]",
         "  node publish.mjs scan <rootDir> [--depth 2] [--json]",
@@ -4172,6 +4234,26 @@ async function main() {
     if (Object.hasOwn(flags, "scope") || Object.hasOwn(flags, "confirm-scope")) {
       if (!flags.release || !flags["confirm-submit"] || (Object.hasOwn(flags, "scope") && Object.hasOwn(flags, "confirm-scope")))
         throw new Error("--scope 仅用于确认冻结版本提交");
+    }
+    if (command === 'preflight' || command === 'promo') {
+      const {generate} = await import('./promo.mjs');
+      const {loadLlmSettings} = await import('./studio.mjs');
+      const settings = flags.ai && flags.ai !== 'off' ? loadLlmSettings() : undefined;
+      const report = await generate(path.resolve(positionals[0] || '.'), registry, selectPlatforms(registry,flags), {
+        parts: command==='preflight'?'check':flags.parts, languages:flags.languages, seconds:flags.seconds,
+        auth:flags.auth, ai:flags.ai, imageModel:flags['image-model'], style:flags.style
+      },settings);
+      if (asJson) console.log(JSON.stringify(report,null,2));
+      else {
+        if (report.check) {
+          console.log(`推荐优先检查：${report.check.recommended.join('、') || '暂无'}（本地体检）`);
+          for (const r of report.check.rows) console.log(`${r.name} · ${r.route} · ${r.status}  ${[...r.blockers,...r.fixes,...r.warnings].join('；')}`);
+        }
+        for (const warning of report.warnings) console.log(`提示：${warning}`);
+        if (report.output) console.log(`素材目录：${report.output}`);
+      }
+      if (report.partial) process.exitCode=3;
+      return;
     }
     if (command === "studio") {
       const { startStudioServer } = await import("./studio.mjs");
@@ -4259,6 +4341,8 @@ async function main() {
     if (command === "doctor") {
       const selected = selectPlatforms(registry, flags);
       const report = runDoctor(registry, selected, { checkAuth: Boolean(flags.auth) });
+      report.version = VERSION;
+      if (flags.environment) report.environment = await environmentChecks();
       asJson ? console.log(JSON.stringify(report, null, 2)) : printHumanDoctor(report);
       process.exitCode = 0;
       return;
@@ -4412,11 +4496,32 @@ async function main() {
 
       if (command !== "plan") fs.mkdirSync(outDir, { recursive: true });
 
+      if (!release && flags['input-digest']) {
+        recheck = async () => {
+          const data = loadProjectConfig(absProject,flags.config).data;
+          if (await publishDigest(absProject,data) !== flags['input-digest'])
+            fail('RELEASE_STALE','发布期间工程或配置发生变化，已停止写入，请重新预览。');
+        };
+      }
       const results = [];
       for (const platform of selected) {
-        const context = { inspection, config: cfg, outRoot: outDir, mode: command, execute, confirmSubmit, canvasRelease, previewConfirmedFlag };
+        process.send?.({ current:platform.id, done:results.map(r => [r.platformId,resultBucket(r)]) });
+        const context = { inspection, config: cfg, outRoot: outDir, mode: command, execute, confirmSubmit, canvasRelease, previewConfirmedFlag, recheck };
         if (!release) {
-          results.push(await executeForPlatform(platform, context));
+          try {
+            await recheck?.();
+            const result = await executeForPlatform(platform, context);
+            const commands = [...(result.steps || []),result.commandResult].filter(Boolean);
+            const uncertain = result.outcomeUnknown || result.httpStatus === 0 || result.httpStatus >= 500 ||
+              commands.some(c => c.exitCode === -1 || c.result?.code === 'OUTCOME_UNKNOWN') ||
+              /OUTCOME_UNKNOWN/.test(result.reason);
+            if (result.status === 'failed' && uncertain) result.status = 'unknown';
+            results.push(result);
+          } catch (err) {
+            const stale = err.code === 'RELEASE_STALE';
+            results.push({platformId:platform.id, name:platform.name, code:err.code,
+              status:stale ? 'blocked' : execute && platform.tier === 'A' ? 'unknown' : 'failed', reason:err.message});
+          }
           continue;
         }
         const prepared = release.prepared.find(t => t.platformId === platform.id);
@@ -4448,21 +4553,12 @@ async function main() {
         results.push({ ...base, ...result, artifact: prepared.artifact, receipt: finish(result) });
       }
 
-      const summary = {
-        total: results.length,
-        submitted: results.filter((r) => r.status === "submitted").length,
-        uploaded: results.filter((r) => r.status === "uploaded").length,
-        packaged: results.filter((r) => r.status === "packaged").length,
-        manualHandoff: results.filter((r) => r.status === "manual_handoff").length,
-        ready: results.filter((r) => r.status === "ready").length,
-        precheckBlocked: results.filter((r) => r.status === "precheck_blocked").length,
-        blocked: results.filter((r) => ["needs_cli", "needs_auth", "needs_env", "needs_config", "incompatible", "blocked", "precheck_blocked"].includes(r.status)).length,
-        failed: results.filter((r) => ["failed", "rejected", "unknown"].includes(r.status) ||
-          ["AUDIT_FAILED","BIND_REQUIRED","BIND_CONFLICT","BIND_UNCONFIRMED","REVIEW_REQUIRED","RELEASE_STALE"].includes(r.code)).length
-      };
-
+      for (const r of results) r.bucket = resultBucket(r);
+      const summary = summarize(results);
+      const hasErrors = summary.failed + summary.unknown > 0 || results.some(r => r.bucket === 'blocked' && r.code && r.code !== 'ALREADY_SUBMITTED');
       const report = {
-        ok: summary.failed === 0,
+        ok: !hasErrors, complete: !hasErrors && !summary.pending,
+        version: VERSION,
         ...(release && { releaseId: release.releaseId, jobId: release.jobId, scopeDigest: release.scopeDigest,
           projectId: release.projectId, releaseDigest: release.releaseDigest, checkPolicy: release.checkPolicy,
           ...(command === "plan" && { scope: release.scope, expiresAt: release.expiresAt }),
@@ -4487,7 +4583,7 @@ async function main() {
       }
 
       asJson ? console.log(JSON.stringify(report, null, 2)) : printHumanRunReport(report);
-      process.exitCode = summary.failed > 0 ? 1 : 0;
+      process.exitCode = hasErrors ? 1 : 0;
       return;
     }
 

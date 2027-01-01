@@ -66,6 +66,22 @@ test("join a dense batch in input order, rejecting sparse lists, unknown mappers
   ]) assert.throws(()=>locate(bad),{code:"NO_SAFE_CONTEXT"});
 });
 
+test("join inline async mappers and explicit parallel calls only when every member is proven async",()=>{
+  const batch=expr=>layout.replace("= load();",`= ${expr};`).replace("layout.tiles","layout[1].tiles");
+  for(const expr of ["[0,1].map(async id => load(id))","[0,1].map(async function(id){ return load(id); })",
+    "[load(0), load(1)]"]) {
+    const snippet=batch(expr),fix=locate(snippet);
+    const req=compactRequest({issue:"PAGE_ERROR",location:{file:"a.js",line:4,property:"join"},
+      sources:[{file:"a.js",startLine:1,snippet,fix}]});
+    assert.equal(req.decode({operation:"awaitAll"}).edits[0].after,`  const layout = await Promise.all(${expr});`);
+  }
+  for(const expr of ["[load(), 1]","[load(), unknown()]","[load(), , load()]","[load(), ...rest]",
+    "[load(), load?.()]","[load(), api.load()]","[load(), show()]","[0,1].map(v=>load(v))",
+    "[0,1].map(async function*(){})","[0,1].map(async v=>load(v),api)","[load(),\nload()]"]) {
+    assert.throws(()=>locate(batch(expr)),{code:"NO_SAFE_CONTEXT"},expr);
+  }
+});
+
 test("an extracted method requires a unique receiver and an exact matching caller",()=>{
   assert.equal(locate(painter,"title").insert,".bind(panel)");
   for(const code of [

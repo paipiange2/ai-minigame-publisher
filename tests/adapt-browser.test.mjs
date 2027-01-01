@@ -248,11 +248,16 @@ function checkLoads(dir, embedded) {
   assert.deepEqual(trace.loads.map(l=>[l.step,l.navigationType,l.screenshot]),
     [[0,"navigate","start.png"],[2,"reload","reload-2.png"],[5,"reload","reload-5.png"]]);
   assert.deepEqual(trace.steps.filter(s=>s.reload).map(s=>s.matched),["1","2"]);
-  let next = 0, top = 0, game = 0;
+  let next = 0;
+  const identities = new Set();
   for (const load of trace.loads) {
-    assert.ok(load.timeOrigin > top && load.gameTimeOrigin > game);
-    top = load.timeOrigin;
-    game = load.gameTimeOrigin;
+    assert.ok(load.timeOrigin > 0 && load.gameTimeOrigin > 0);
+    assert.equal(load.documentId!==load.gameDocumentId,embedded);
+    for(const id of embedded?[load.documentId,load.gameDocumentId]:[load.documentId]) {
+      assert.match(id,/^[a-f0-9]{32}$/);
+      assert.ok(!identities.has(id));
+      identities.add(id);
+    }
     assert.ok(fs.statSync(path.join(dir,load.screenshot)).size);
     assert.equal(load.resourceStart,next);
     next = load.resourceEnd;
@@ -306,11 +311,103 @@ browserTest("seed restores legacy localStorage and IndexedDB before boot and rec
   const trace = read(path.join(evidence, "replay.json"));
   assert.deepEqual(trace.seed, seed);
   assert.deepEqual(trace.loads.map(l => l.step), [0, 4]);
-  const state = { localStorage:{ legacy:"v1", saved:"1" }, sessionStorage:{},
+  const state = { localStorage:{ legacy:"v1", saved:"1" }, sessionStorage:{}, indexedDBVersions:{"legacy-db":1},
     indexedDB:{ "legacy-db":{ bag:[{ key:"pearls", value:3 }] } } };
   assert.deepEqual(trace.loads[0].storage, state);
   assert.deepEqual(trace.loads[1].storage, state);
   assert.deepEqual(trace.storage, state);
+});
+
+browserTest("IndexedDB upgrade rollback, retry and recovery preserve the old slot across tabs", async t => {
+  const {project,evidence}=setup(t,fileURLToPath(new URL("./fixtures/idb-upgrade/",import.meta.url)));
+  const legacy=[{key:"slot",value:{meters:24,bag:["pearl","coral"]}}];
+  const seed={indexedDB:{voyage:{version:1,stores:{legacy}}}};
+  const check=(text,action={})=>({expect:"output",text,...action});
+  const click=(click,text)=>check(text,{click,requireChange:true});
+  const steps=[
+    check("v1:24/2"),click("#abort","AbortError"),check("v1:24/2",{reopen:true}),
+    click("#upgrade","升级完成"),check("v2:24/2",{reload:true}),
+    click("#break","已写入坏档"),check("损坏",{reopen:true}),check("损坏",{reload:true}),
+    click("#restore","已恢复"),check("v2:24/2",{reopen:true})
+  ];
+  const result=await replay(browser,project,{adapt:{seed,replay:steps}},evidence,"itch-io");
+  assert.equal(result.status,"passed");
+  const trace=read(path.join(evidence,"replay.json"));
+  const slot={key:"slot",value:{depth:24,shells:2}};
+  const broken={key:"slot",value:{depth:null}};
+  const restored={legacy,current:[{...broken,key:"damaged"},slot]};
+  assert.deepEqual(trace.loads.map(l=>l.tab),[1,2,2,3,3,4]);
+  assert.deepEqual(trace.loads.map(l=>l.storage.indexedDB.voyage),[
+    {legacy},{legacy,current:[slot]},{legacy,current:[broken]},{legacy,current:[broken]},restored,restored
+  ]);
+  assert.deepEqual(trace.loads.map(l=>l.storage.indexedDBVersions.voyage),[1,2,2,2,2,2]);
+  assert.deepEqual(trace.storage,{localStorage:{},sessionStorage:{},indexedDBVersions:{voyage:2},indexedDB:{voyage:restored}});
+});
+
+browserTest("snapshotting never recreates a deleted database or reports a replacement as the seeded version", async t => {
+  const {project,evidence}=setup(t);
+  const seed={indexedDB:{voyage:{version:1,stores:{legacy:[{key:"slot",value:24}]}}}};
+  for(const replace of [false,true]) {
+    // Force the race after databases() has captured its list, before open().
+    fs.writeFileSync(path.join(project,"index.html"),`<!doctype html><title>Log</title>
+      <button onclick="this.textContent='done'">start</button><script>
+      const list=indexedDB.databases.bind(indexedDB);
+      indexedDB.databases=async ()=>{
+        const stale=await list();
+        await new Promise((resolve,reject)=>{
+          const change=${replace?'indexedDB.open("voyage",2)':'indexedDB.deleteDatabase("voyage")'};
+          change.onsuccess=()=>{change.result?.close();resolve();};
+          change.onerror=()=>reject(change.error);
+        });
+        return stale;
+      };
+      document.dispatchEvent(new Event("easygame:ready"));
+      </script>`);
+    const dir=path.join(evidence,String(replace));
+    const steps=[{click:"button",expect:"button",text:"done",requireChange:true}];
+    const config={adapt:{seed,replay:steps}};
+    await assert.rejects(replay(browser,project,config,dir,"itch-io"),err=>err.code==="STORAGE_SNAPSHOT_FAILED");
+    const trace=read(path.join(dir,"replay.json"));
+    assert.equal(trace.status,"failed");
+    assert.equal(trace.error.code,"STORAGE_SNAPSHOT_FAILED");
+    assert.equal(trace.steps[0].status,"passed");
+    assert.equal(trace.storage,undefined);
+    assert.match(trace.storageError,replace?/version changed/:/abort/i);
+    // A failed final snapshot without navigation replay must block sealing.
+    fs.writeFileSync(path.join(project,"publish.config.json"),JSON.stringify(config));
+    const job=await build(project,["itch-io"]);
+    assert.equal(job.status,"failed");
+    assert.equal(job.code,"STORAGE_SNAPSHOT_FAILED");
+    assert.equal(job.releaseId,undefined);
+    assert.equal(job.targets[0].outcome,"blocked");
+  }
+});
+
+browserTest("a final snapshot failure keeps an earlier interaction error as primary", async t => {
+  const {project,evidence}=setup(t);
+  const seed={indexedDB:{voyage:{version:1,stores:{legacy:[{key:"slot",value:24}]}}}};
+  fs.writeFileSync(path.join(project,"index.html"),`<!doctype html><title>Log</title>
+    <button onclick="this.textContent='done'">start</button><script>
+    const list=indexedDB.databases.bind(indexedDB);
+    indexedDB.databases=async ()=>{
+      const stale=await list();
+      await new Promise((resolve,reject)=>{
+        const change=indexedDB.deleteDatabase("voyage");
+        change.onsuccess=()=>resolve();
+        change.onerror=()=>reject(change.error);
+      });
+      return stale;
+    };
+    document.dispatchEvent(new Event("easygame:ready"));
+    </script>`);
+  const steps=[{click:"button",expect:"button",text:"wrong",requireChange:true}];
+  await assert.rejects(replay(browser,project,{adapt:{seed,replay:steps}},evidence,"itch-io"),
+    err=>err.code==="REPLAY_ASSERTION_FAILED");
+  const trace=read(path.join(evidence,"replay.json"));
+  assert.equal(trace.status,"failed");
+  assert.equal(trace.error.code,"REPLAY_ASSERTION_FAILED");
+  assert.equal(trace.storage,undefined);
+  assert.match(trace.storageError,/abort/i);
 });
 
 browserTest("seed rejects invalid storage payloads and requires replay steps", async t => {
@@ -356,6 +453,7 @@ browserTest("seed keeps prototype-like database and store names as own entries",
   assert.equal(result.status, "passed");
   const trace = read(path.join(evidence, "replay.json"));
   assert.deepEqual(trace.storage.indexedDB, { ["__proto__"]:{ ["__proto__"]:[{ key:"x", value:7 }] } });
+  assert.deepEqual(trace.storage.indexedDBVersions,{["__proto__"]:2});
 });
 
 browserTest("seed preserves nested prototype-like keys inside IndexedDB record values", async t => {

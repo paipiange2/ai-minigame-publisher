@@ -146,10 +146,10 @@
   </div>
 
   <section class="hero">
-    <span class="hero-tag" id="heroTag">拍片哥EasyGame v2.2 · 小白可视化工作台 · 扫码/填 Key 登录 · 可视化配 AI · 18 平台一键发布</span>
-    <h1 id="heroTitle">小白也能用：选 400+ 模板、扫码/填 Key 登录、一键发 18 平台</h1>
+    <span class="hero-tag" id="heroTag">拍片哥EasyGame v3.3 · 素材与体检 · 发布任务中心 · 环境自检 · 18 平台一键发布</span>
+    <h1 id="heroTitle">小白也能用：选 400+ 模板、素材与体检、一键发 18 平台</h1>
     <p class="lead" id="heroLead">
-      双击 start-studio.bat 或发一句话给 AI Agent 即可打开本地可视化工作台：内置 36 个 OpenGame 精选模板 + 动态拉取 400+ 全部目录，可视化扫码登录与填 Key、可视化配置并测试 AI 模型（不配 AI 也能用），勾选或全选一键发布。
+      双击 start-studio.bat 或发一句话给 AI Agent 即可打开本地可视化工作台：内置 36 个 OpenGame 精选模板 + 动态拉取 400+ 全部目录，可视化扫码登录与填 Key、可视化配置并测试 AI 模型（不配 AI 也能用），体检 18 个平台、生成六语文案与配图/试玩录屏，勾选或全选一键发布。
     </p>
     <div class="cta-row">
       <button class="btn primary" id="quickCopyAgent">复制「一句话发给 Agent 安装」</button>
@@ -171,6 +171,30 @@
         <button class="copy-btn" id="copyInstallBtn">一键复制</button>
       </div>
       <pre id="installCode"></pre>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2 id="secNew">V3.3 新能力：素材与体检 · 发布任务中心 · 六端适配</h2>
+    <div class="box">
+      <div class="grid">
+        <div class="pcard" style="cursor:default;">
+          <h3 id="new1t">素材与体检（v3.3）</h3>
+          <p id="new1p">体检 18 个平台的阻塞项与推荐入口；六语文案离线可编辑；生成五种配图、试玩截图、静音 MP4 与循环 GIF；可下载素材包或确认应用，写入前自动备份。</p>
+        </div>
+        <div class="pcard" style="cursor:default;">
+          <h3 id="new2t">发布任务中心（v3.2）</h3>
+          <p id="new2p">后台打包与上传，逐平台显示进度和最近 30 次任务记录；可仅重试明确失败项，回执不明或已有部分成果的目标不自动重发。</p>
+        </div>
+        <div class="pcard" style="cursor:default;">
+          <h3 id="new3t">环境自检与依赖修复</h3>
+          <p id="new3p">一条命令检查 Node、可选依赖与 Chromium，给出修复建议；工作台内一键安装缺失的平台 CLI，小红书真机预览须逐包扫码确认。</p>
+        </div>
+        <div class="pcard" style="cursor:default;">
+          <h3 id="new4t">六端代码适配（v3.1）</h3>
+          <p id="new4p">itch.io、TapTap、Bilibili Toy、YouTube Playables、CrazyGames、Telegram 独立构建与回放验证；冻结版本可复验，支持存档迁移、存档恢复与可选 AI 修复。</p>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -380,14 +404,33 @@ function applyLang() {
     ? "📢 <strong>更名公告：</strong>本项目已自 v2.2.0 起由 <code>ai-minigame-publisher</code> 正式更名为 <strong><code>easygame</code>（当前最新版本）</strong>；历史版本记录均完整保留，老用户重新安装会自动迁移旧目录与本地 Key。"
     : "📢 <strong>Renamed to <code>easygame</code> (Latest):</strong> Formerly <code>ai-minigame-publisher</code> (v1.0–v2.1). All history is preserved and re-installing automatically migrates legacy skill folders & local credentials.";
   document.getElementById("heroTag").textContent = lang === "zh"
-    ? "拍片哥EasyGame v2.2 · 小白可视化工作台 · 扫码/填 Key 登录 · 可视化配 AI · 18 平台一键发布"
-    : "拍片哥EasyGame v2.2 · Beginner Visual Studio · QR/Key Login · Visual AI Setup · 18 Platforms";
+    ? "拍片哥EasyGame v3.3 · 素材与体检 · 发布任务中心 · 环境自检 · 18 平台一键发布"
+    : "EasyGame v3.3 · Media & Preflight · Publish Task Center · Environment Check · 18 Platforms";
   document.getElementById("heroTitle").textContent = lang === "zh"
-    ? "小白也能用：选 400+ 模板、扫码/填 Key 登录、一键发 18 平台"
-    : "Beginner-Friendly Visual Studio: 400+ Templates, Visual Login & 1-Click Publish";
+    ? "小白也能用：选 400+ 模板、素材与体检、一键发 18 平台"
+    : "Beginner-Friendly Studio: 400+ Templates, Media & Preflight, 18-Platform Publish";
   document.getElementById("heroLead").textContent = lang === "zh"
-    ? "双击 start-studio.bat 或发一句话给 AI Agent 即可打开本地可视化工作台：内置 36 个 OpenGame 精选模板 + 动态拉取 400+ 全部目录，可视化扫码登录与填 Key、可视化配置并测试 AI 模型（不配 AI 也能用），勾选或全选一键发布。"
-    : "Double-click start-studio or ask your AI Agent to launch the visual studio: 36 curated + 400+ dynamic OpenGame templates, visual QR/Key platform login, visual AI setup with connection test (or zero-AI mode), and select-all publishing across 18 platforms.";
+    ? "双击 start-studio.bat 或发一句话给 AI Agent 即可打开本地可视化工作台：内置 36 个 OpenGame 精选模板 + 动态拉取 400+ 全部目录，可视化扫码登录与填 Key、可视化配置并测试 AI 模型（不配 AI 也能用），体检 18 个平台、生成六语文案与配图/试玩录屏，勾选或全选一键发布。"
+    : "Double-click start-studio or ask your AI Agent to launch the visual studio: 36 curated + 400+ dynamic OpenGame templates, visual QR/Key login, visual AI setup with connection test (or zero-AI mode), preflight for 18 platforms, six-language copy and artwork/gameplay capture, and select-all publishing.";
+  document.getElementById("secNew").textContent = lang === "zh"
+    ? "V3.3 新能力：素材与体检 · 发布任务中心 · 六端适配"
+    : "New in v3.3: Media & Preflight, Publish Task Center, Six-Target Adaptation";
+  document.getElementById("new1t").textContent = lang === "zh" ? "素材与体检（v3.3）" : "Media & Preflight (v3.3)";
+  document.getElementById("new1p").textContent = lang === "zh"
+    ? "体检 18 个平台的阻塞项与推荐入口；六语文案离线可编辑；生成五种配图、试玩截图、静音 MP4 与循环 GIF；可下载素材包或确认应用，写入前自动备份。"
+    : "Check blockers and recommended targets across 18 platforms; editable copy in six locales; five artwork formats, gameplay screenshots, silent MP4 and looping GIF; download the kit or apply with automatic backups.";
+  document.getElementById("new2t").textContent = lang === "zh" ? "发布任务中心（v3.2）" : "Publish Task Center (v3.2)";
+  document.getElementById("new2p").textContent = lang === "zh"
+    ? "后台打包与上传，逐平台显示进度和最近 30 次任务记录；可仅重试明确失败项，回执不明或已有部分成果的目标不自动重发。"
+    : "Background packing and uploads with per-platform progress and the last 30 tasks; retry only definite failures, never uncertain or partially succeeded targets.";
+  document.getElementById("new3t").textContent = lang === "zh" ? "环境自检与依赖修复" : "Environment Check & Dependency Repair";
+  document.getElementById("new3p").textContent = lang === "zh"
+    ? "一条命令检查 Node、可选依赖与 Chromium，给出修复建议；工作台内一键安装缺失的平台 CLI，小红书真机预览须逐包扫码确认。"
+    : "One command checks Node, optional dependencies and Chromium with repair hints; install missing platform CLIs from Studio, and confirm each Xiaohongshu preview on a real phone.";
+  document.getElementById("new4t").textContent = lang === "zh" ? "六端代码适配（v3.1）" : "Six-Target Adaptation (v3.1)";
+  document.getElementById("new4p").textContent = lang === "zh"
+    ? "itch.io、TapTap、Bilibili Toy、YouTube Playables、CrazyGames、Telegram 独立构建与回放验证；冻结版本可复验，支持存档迁移、存档恢复与可选 AI 修复。"
+    : "Separate builds and replay validation for itch.io, TapTap, Bilibili Toy, YouTube Playables, CrazyGames and Telegram; frozen releases with replay verification, save migration/recovery and optional AI repair.";
   document.getElementById("quickCopyAgent").textContent = lang === "zh" ? "复制「一句话发给 Agent 安装」" : "Copy One-Sentence Agent Prompt";
   document.getElementById("ctaLinuxdo").textContent = lang === "zh" ? "前往 Linux.do 交流讨论" : "Discuss on Linux.do";
   document.getElementById("ctaDemo").textContent = lang === "zh" ? "试玩内置示例小游戏" : "Play Live Demo Game";

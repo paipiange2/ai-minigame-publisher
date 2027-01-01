@@ -2,7 +2,7 @@
 name: easygame
 display_name: 拍片哥EasyGame — AI 小游戏多平台一键发布与工作台
 display_name_en: 拍片哥EasyGame — AI Mini-Game Multi-Platform Studio & Publisher
-description: 开箱即用的 AI 小游戏多平台一键发布与本地可视化工作台技能（EasyGame v2.2，原 ai-minigame-publisher），覆盖全部 18 个主流平台，内置 Studio 工作台（36 个精选 OpenGame 模板 + 动态拉取全部 400+ 目录、扫码/填 Key 登录、零大模型改皮试玩、可选可视化 AI 配置与一句话二创、支持勾选/全选一键上架）。当用户说“打开 EasyGame”“一键发布小游戏”“打开小游戏工作台”“看看 OpenGame 模板”“多平台发布”“选几个平台发布”“把 OpenGame 游戏发出去”时启用本技能。
+description: 开箱即用的 AI 小游戏多平台一键发布与本地可视化工作台技能（EasyGame v3.3.0，原 ai-minigame-publisher），覆盖全部 18 个主流平台，支持发布体检、六语文案、配图与自动录屏，内置 Studio 工作台（36 个精选 OpenGame 模板 + 动态拉取全部 400+ 目录、扫码/填 Key 登录、零大模型改皮试玩、可选可视化 AI 配置与一句话二创、支持勾选/全选一键上架）。当用户说“打开 EasyGame”“一键发布小游戏”“打开小游戏工作台”“看看 OpenGame 模板”“多平台发布”“选几个平台发布”“把 OpenGame 游戏发出去”时启用本技能。
 description_zh: 内置本地 Studio 工作台（36 个精选 OpenGame 模板 + 动态拉取全部 400+ 目录、零大模型改皮与可选大模型二创），并把小游戏一键打包发布到 18 个国内外平台。
 description_en: Built-in Local Studio (36 curated + 400+ dynamic OpenGame templates, no-LLM customization & optional LLM remix) plus multi-select / select-all publishing across 18 platforms.
 examples_zh:
@@ -13,11 +13,11 @@ examples_en:
   - "Publish my mini-game to all supported platforms"
   - "Publish my game to Bilibili Toy, TapTap Play and Xiaohongshu only"
   - "Install the missing official CLIs, pack all platforms and open the launchpad"
-version: 1.3.0
+version: 3.3.0
 author: "paipiange2"
 ---
 
-涉及 H5 六端自动适配、AI 修复、冻结版本复验或发布时，先读 [V3.1 预览版操作指南](references/adapt-v3.md)。默认只在本地运行；未获源码传输授权时使用 `--ai off`。区分本地 verified、待官方验证和平台实际上线。
+涉及 H5 六端自动适配、AI 修复、冻结版本复验或发布时，先读 [六端适配操作指南](references/adapt-v3.md)。默认只在本地运行；未获源码传输授权时使用 `--ai off`。区分本地 verified、待官方验证和平台实际上线。
 
 # EasyGame — AI 小游戏多平台一键发布 Skill (`easygame`，原 `ai-minigame-publisher`)
 
@@ -35,6 +35,10 @@ author: "paipiange2"
 
 ## 核心编排命令
 
+[素材与体检](references/studio-v33.md)：默认本地生成，按需开启模型。体检推荐只表示本地准备度；区分试玩断言通过与探索性截图。
+
+[工作台任务与重试](references/studio-v32.md)：查看每个平台的 `bucket` 和 `nextAction`，不要把 `ok` 当作全部发布成功。`unknown` 必须先核对官方回执；正式重试需再次确认。
+
 ```text
 node <skill-dir>/scripts/publish.mjs <command> [args...]
 ```
@@ -43,7 +47,9 @@ node <skill-dir>/scripts/publish.mjs <command> [args...]
 | :--- | :--- |
 | `studio [--workspace <dir>] [--port 4173] [--no-open]` | **启动本地可视化工作台（`http://127.0.0.1:4173`）**：内置 36 个 OpenGame 精选模板 + 一键动态拉取全部 400+ 目录、零大模型基础改皮与 WebP→PNG 转换、可选配大模型一句话二创、18 平台单选/全选一键上架 |
 | `list [--json]` | 列出全部 18 个平台及 9 组一键发布预设（含 `opengame-combo`、`indie-web`、`all`、`cli-auto`、`cn-h5`、`global`、`traffic-viral`、`monetize-ads`、`story-narrative`） |
-| `doctor [--platforms a,b \| --preset name] [--auth] [--json]` | 体检本机官方 CLI、配套技能及环境变量是否就绪；加 `--auth` 可同时探测各平台真实登录态与资格 |
+| `preflight <projectDir> [--platforms a,b] [--auth] [--json]` | 检查平台兼容性、素材、工具与配置，给出推荐和修复建议 |
+| `promo <projectDir> [--parts check,copy,art,video] [--languages zh-CN,en,ja,ko,es,fr] [--seconds 6] [--json]` | 生成独立的文案、图片和录屏包；可选 `--ai copy` 或 `--ai both --image-model 模型名` |
+| `doctor [--platforms a,b \| --preset name] [--auth] [--environment] [--json]` | 体检本机官方 CLI、配套技能及环境变量是否就绪；加 `--auth` 可探测登录态，`--environment` 检查 Node、可选解析依赖并实际启动 Chromium |
 | `setup [--platforms a,b \| --preset name] [--yes] [--json]` | **一键自动补装**缺失的官方 CLI（抖音小站、抖音兴趣卡、Bilibili Toy、TapTap CLI、小红书 `redapp` + 配套 Skill）；不带 `--yes` 只打印安装计划，加 `--yes` 自动安装并复检，并执行 TapTap CLI 的 `taptap-cli update --force` 同步官方 Agent Skills |
 | `login [--platforms a,b \| --preset name] [--dry-run] [--json]` | **统一登录引导**：跳过已登录平台，按顺序为未登录平台拉起官方授权链接或登录命令（TapTap 使用 `auth login --no-wait --json` 返回授权链接与续登命令） |
 | `scan <rootDir> [--depth 2] [--json]` | 递归扫描多项目父目录（如存放多个小游戏的文件夹），自动列出全部可发布子工程及兼容平台数 |

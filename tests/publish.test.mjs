@@ -472,6 +472,12 @@ test("Studio preview is isolated and formal submission requires a fresh confirma
   assert.equal((await submit((await prepare()).confirmationToken, { platforms: ["crazygames", "wechat-minigame"] })).status, 409);
   assert.equal((await submit((await prepare()).confirmationToken, { projectName: "other" })).status, 409);
 
+  const oldContent = await prepare();
+  const entry = path.join(workspace,'demo','index.html');
+  const bytes = fs.readFileSync(entry);
+  fs.appendFileSync(entry,'<!-- changed -->');
+  assert.equal((await submit(oldContent.confirmationToken)).status,409);
+  fs.writeFileSync(entry,bytes);
   const stale = await prepare();
   const configFile = path.join(workspace, "demo", "publish.config.json");
   fs.writeFileSync(configFile, JSON.stringify({ title: "Saved title", version: "1.2.4" }));
@@ -962,7 +968,7 @@ test("xhs audit auto-externalizes classic inline <script>, preserves WebGL shade
   }
 });
 
-test("mock redapp CLI full lifecycle: doctor --auth, preview QR, mandatory preview gate, confirmed submit, and xhs management", () => {
+test("mock redapp CLI full lifecycle: doctor --auth, preview QR, mandatory preview gate, confirmed submit, and xhs management", async (t) => {
   const tmp = makeTempDir("amp-redapp-e2e-");
   const binDir = path.join(tmp, "bin");
   const projDir = path.join(tmp, "game");
@@ -1171,6 +1177,31 @@ process.exit(64);
     const pkgConfirmUploads = logged.filter((c) => c.cmd === "upload" && c.args.includes("pkg") && c.args.includes("--confirm"));
     assert.equal(pkgConfirmUploads.length, 1);
 
+    // Exercise the same official CLI contract via Studio with an independent project.
+    const { workspace, post } = await startTestStudio(t);
+    const dir = path.join(workspace, 'xhs');
+    fs.cpSync(projDir, dir, {recursive:true});
+    const oldPath = process.env.PATH;
+    process.env.PATH = mockEnv.PATH;
+    try {
+      const input = {projectName:'xhs', platforms:['xiaohongshu-widget']};
+      const prepare = () => post('/api/publish/prepare',input);
+      const submit = (token,pass) => post('/api/publish',{...input,action:'submit',confirmationToken:token,xhsPreviewConfirmed:pass});
+      assert.equal((await prepare()).status,409);
+      const preview = await (await post('/api/publish',{...input,action:'preview'})).json();
+      const row = preview.report.results[0];
+      assert.equal(row.status,'uploaded',JSON.stringify(row));
+      assert.equal(Buffer.from(row.qrDataUrl.split(',')[1],'base64').toString(),'FAKE_QR_PNG');
+      const first = await (await prepare()).json();
+      assert.equal(first.details.xhs.qr,row.qrDataUrl);
+      assert.equal((await submit(first.confirmationToken,'false')).status,409);
+      const second = await (await prepare()).json();
+      assert.equal((await submit(second.confirmationToken,true)).status,200);
+      const report = JSON.parse(fs.readFileSync(path.join(dir,'dist-publish','publish-report.json')));
+      assert.equal(report.results[0].status,'submitted');
+      assert.equal((await prepare()).status,409);
+    } finally { process.env.PATH = oldPath; }
+
     // 5. xhs list / status / edit management commands
     const listRes = runCli(["xhs", "list", "--json"], { env: mockEnv });
     assert.equal(listRes.exitCode, 0);
@@ -1370,4 +1401,87 @@ test("TapTap CLI integration: upload/create-version, precheck gate, and canonica
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('V3.2 background tasks reject overlap and retry only the failed destination', async t => {
+  const {workspace,baseUrl,post} = await startTestStudio(t);
+  const dir = path.join(workspace,'game');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir,'index.html'),'<title>Test</title>');
+  const large = path.join(dir,'large.bin');
+  fs.writeFileSync(large,Buffer.alloc(11*1024*1024));
+  const input = {projectName:'game',action:'pack',platforms:['crazygames','xiaohongshu-widget']};
+  const response = await post('/api/publish',{...input,background:true});
+  assert.equal(response.status,202);
+  const {jobId} = await response.json();
+  const read = async () => (await fetch(`${baseUrl}/api/publish/jobs?projectName=game&id=${jobId}`)).json();
+  assert.equal((await read()).tasks[0].state,'running');
+  assert.equal((await post('/api/publish',input)).status,409);
+  let final;
+  for (let i=0;i<200;i++) {
+    final = await read();
+    if (final.result) break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  assert.equal(final.result.report.summary.failed,1);
+  assert.equal(final.result.report.summary.packaged,1);
+  assert.deepEqual(final.tasks[0].retry,['xiaohongshu-widget']);
+  assert.equal((await post('/api/publish',{...input,retryOf:jobId})).status,409);
+  fs.unlinkSync(large);
+  const retry = {...input,retryOf:jobId,platforms:final.tasks[0].retry};
+  const retried = await (await post('/api/publish',retry)).json();
+  assert.equal(retried.report.summary.total,1);
+  assert.equal(retried.report.results[0].platformId,'xiaohongshu-widget');
+  assert.equal((await post('/api/publish',retry)).status,409);
+  assert.equal((await read()).tasks.length,2);
+});
+
+test('V3.2 plan accounts for all destinations, never retries uncertain or partial writes', async () => {
+  const plan = JSON.parse(runCli(['plan',path.resolve('examples/demo-h5'),'--preset','all','--json']).stdout);
+  const s=plan.summary;
+  assert.equal(s.total,18);
+  assert.equal(s.ready+s.packReady+s.handoffReady+s.blocked,18);
+  assert.equal(plan.complete,false);
+  const { retryCandidates } = await import('../.agents/skills/easygame/scripts/publish-jobs.mjs');
+  const { summarize,resultBucket } = await import('../.agents/skills/easygame/scripts/publish-health.mjs');
+  const results = [{status:'live'},{status:'submitted'},{status:'failed',outcomeUnknown:true},
+    {status:'failed',steps:[{step:'upload',exitCode:0}]},{status:'failed'},{status:'uploaded',previewConfirmationRequired:true}]
+    .map((row,platformId)=>({...row,platformId,bucket:resultBucket(row)}));
+  assert.deepEqual(retryCandidates(results),[4]);
+  assert.equal(summarize(results).unknown,1);
+  assert.equal(summarize(results).awaitingPreview,1);
+});
+
+test('Studio task center: Chromium checks runtime, packs without an account and restores history',async t=>{
+  const {openBrowser} = await import('../.agents/skills/easygame/scripts/adapt/validate.mjs');
+  const browser = await openBrowser();
+  if (!browser) {
+    assert.notEqual(process.env.EASYGAME_REQUIRE_BROWSER,'1');
+    return t.skip('Chromium is optional');
+  }
+  t.after(()=>browser.close());
+  const {workspace,baseUrl}=await startTestStudio(t);
+  fs.mkdirSync(path.join(workspace,'game'));
+  fs.writeFileSync(path.join(workspace,'game','index.html'),'<title>Local</title>');
+  const page=await browser.newPage();
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/api/doctor?auth=1',route=>route.fulfill({json:{ok:true,doctor:{platforms:[]}}}));
+  await page.goto(baseUrl+'/?tab=publish');
+  await page.click('#checkEnvironment');
+  await page.locator('#environmentReport').getByText(/Chromium/).first().waitFor();
+  await page.click('#selectNoneBtn');
+  await page.click('[data-toggle-pid="crazygames"]');
+  await page.click('#btnPackOnly');
+  await page.locator('#publishResultGrid').getByText('CrazyGames',{exact:false}).first().waitFor();
+  await page.reload();
+  await page.locator('#publishJobs').getByText(/CrazyGames.*已打包/).first().waitFor();
+  await page.click('#selectNoneBtn');
+  await page.click('[data-toggle-pid="crazygames"]');
+  await page.click('#btnPublishPreview');
+  await page.locator('#publishResultPanel').waitFor();
+  fs.appendFileSync(path.join(workspace,'game','index.html'),'changed');
+  await page.click('#btnPublishSubmit');
+  await page.locator('#toast').filter({hasText:'重新上传预览'}).waitFor();
+  assert.deepEqual(errors,[]);
 });

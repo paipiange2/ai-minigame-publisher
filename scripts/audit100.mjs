@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { loadIdentityError } from "../.agents/skills/easygame/scripts/adapt/load-identity.mjs";
 import { fileURLToPath } from "node:url";
 import { digest, inventory, read, source } from "../.agents/skills/easygame/scripts/adapt/snapshot.mjs";
 import { combine } from "./compat100.mjs";
@@ -48,15 +49,14 @@ function checkLoads(trace,steps) {
   const trackTabs=steps.some(s=>s.reopen);
   let start=0,tab=1;
   for(const [i,load] of loads.entries()) {
-    const {step,timeOrigin,gameTimeOrigin,resourceEnd:end}=load;
+    const {step,resourceEnd:end}=load;
     const at=`${platformId} load at step ${step}`;
     const reopen=i && steps[step-1].reopen;
     if(reopen) tab++;
     if(trackTabs) assert.equal(load.tab,tab,`${at}: stale tab`);
     assert.equal(load.navigationType,i && !reopen?"reload":"navigate",`${at}: wrong navigation type`);
-    for(const key of ["timeOrigin","gameTimeOrigin"])
-      assert.ok(Number.isFinite(load[key]) && load[key]>(i?loads[i-1][key]:0),`${at}: stale or invalid ${key}`);
-    assert.ok(embedded?gameTimeOrigin>timeOrigin:gameTimeOrigin===timeOrigin,`${at}: wrong game document`);
+    const problem=loadIdentityError(loads,i,embedded);
+    assert.ok(!problem,`${at}: ${problem}`);
     assert.equal(load.screenshot,i?`${reopen?"reopen":"reload"}-${step}.png`:"start.png",`${at}: wrong screenshot`);
     const expectedEvents=sdk?.events??(trace.events.length?["ready"]:[]);
     assert.deepEqual(load.events,expectedEvents,`${at}: unexpected events`);

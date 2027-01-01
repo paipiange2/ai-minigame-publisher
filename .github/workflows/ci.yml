@@ -85,15 +85,19 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
+          sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei ffmpeg
       - name: Replay the packaged game in Chromium
         shell: bash
         run: |
           node --test tests/adapt-browser.test.mjs tests/adapt-repair.test.mjs tests/adapt-compact.test.mjs tests/adapt-audit.test.mjs tests/adapt-reference.test.mjs tests/adapt-type-context.test.mjs
+          node --test --test-name-pattern="Studio task center" tests/publish.test.mjs
+          node --test tests/promo.test.mjs
           node scripts/check-install.mjs
           node scripts/check-saves.mjs
           node scripts/check-save-races.mjs
           node scripts/check-save-migration.mjs
+          node --test tests/adapt-save-store.test.mjs
+          node scripts/check-save-recovery.mjs
       - name: Smoke-test four games on six platforms
         if: github.event_name != 'workflow_dispatch'
         run: node scripts/compat.mjs
@@ -126,3 +130,6 @@ jobs:
             runs/migration-*/jobs/**/targets/**/evidence/sdk-offline/replay.json
             runs/migration-*/verifications/**/replay.json
             runs/migration-*/verifications/**/sdk-offline/replay.json
+            runs/recovery-*/report.json
+            runs/recovery-*/jobs/**/replay.json
+            runs/recovery-*/verifications/**/replay.json

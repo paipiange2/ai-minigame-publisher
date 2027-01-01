@@ -20,6 +20,11 @@ const groups=[
   ["parallel-layers",["bilibili-toy"],["awaitAll"]],
   ["late-paint",["youtube-playables"],["await"]]
 ];
+if(ai.cases.length===7) groups.push(
+  ["inline-mapper",["crazygames"],["awaitAll"]],
+  ["fan-out-painter",["telegram-miniapp"],["awaitAll","bind"]]
+);
+assert.equal(ai.cases.length,groups.length);
 assert.deepEqual(ai.rows.map(r=>r.name),groups.map(g=>g[0]));
 assert.equal(reef.sample,"three-reef");
 assert.equal(saves.version,2);

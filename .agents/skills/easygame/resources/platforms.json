@@ -314,8 +314,7 @@
         "source",
         "env",
         "apiBase",
-        "autoExternalizeScripts",
-        "previewConfirmed"
+        "autoExternalizeScripts"
       ],
       "portalUrl": "https://creator.xiaohongshu.com/",
       "bestFor": "女性消费、情感测试、穿搭、旅行、治愈养成、高裂变晒图",

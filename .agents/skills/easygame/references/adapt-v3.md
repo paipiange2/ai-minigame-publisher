@@ -1,4 +1,4 @@
-# EasyGame V3.1 预览版操作指南
+# EasyGame V3.3 六端适配操作指南
 
 适用于已有 `index.html` 的静态 H5。源码工程需要先完成自己的编译，在项目根目录 `publish.config.json` 中用 `entryDir` 指向构建目录。将游戏放在独立目录，缓存和输出放在外面。建议 Node 22 或 24。
 
@@ -91,6 +91,8 @@ node "$scripts/adapt.mjs" verify $job.releaseId --platforms itch-io,taptap-play
 
 `replay.json` 中 `loads` 按每次页面加载记录导航类型、宿主和游戏时间起点、资源范围、事件与截图。YouTube、Telegram 会额外在全新上下文里模拟 SDK 加载失败，再跑完整回放。
 
+启用重载或重开时，`loads[]` 的 `documentId` 和 `gameDocumentId` 分别标识顶层与游戏文档。每份文档初始化时生成独立随机值，非嵌入页两者相同。相同文档重复出现会拒绝；若主机校时使两份时间原点一起倒退，仍须通过身份、导航类型、资源和交互检查。无身份字段的旧记录继续要求时间严格递增。
+
 ### 旧版存档迁移与读档取证
 
 `adapt.seed` 与 `adapt.replay` 一起使用，在首次进入游戏前向同源写入旧版存档，适合验证用户可控的迁移是否保留原存档。`localStorage` 是字符串键值表；`indexedDB` 每库声明整数 `version`（1–100）和对象仓库记录 `{key, value}`，键为字符串或有限数字。上限为 localStorage 128 项 / 256 KiB、IndexedDB 16 个库 / 512 条记录。示例：
@@ -114,6 +116,36 @@ node "$scripts/adapt.mjs" verify $job.releaseId --platforms itch-io,taptap-play
 
 配置 `seed` 后，`replay.json` 记录 `seed` 原样副本；每次加载完成时在 `loads[].storage` 写入 `{localStorage, sessionStorage, indexedDB}` 快照，回放结束写入最终 `trace.storage`（读取失败记 `storageError`，不掩盖原回放结果）。`seed` 的 IndexedDB 名称、仓库名与记录值中形如 `__proto__` 的自有属性会跨浏览器边界保留，同一仓库重复 key 会被拒绝。迁移应先写新存档，等下一次启动成功读出后再删除旧键；读档验证失败、旧版不兼容或旧存档损坏时应保留原字节，不能先删除旧键或将其覆盖成默认值。`seed` 随 `release.verification.seed` 冻结，`verify` 会复现相同的初始存档与快照。限定值只覆盖该平台本地浏览器存储的前置状态，不涉及真实账号或云端存档；`node scripts/check-save-migration.mjs` 用 9 类场景（含 YouTube / Telegram 目标端正常 SDK 与 SDK 离线回放、关页重开、双档损坏）和两例破坏原档的缺陷负例检查迁移与读档证据，SDK 场景还会对冻结版本重新执行 `verifyRelease` 并核对复验的离线回放。
 
+有 IndexedDB 数据库时，存储快照额外记录 `indexedDBVersions`（库名 → 实际版本号）。同一库的各对象仓库在一个只读事务中读取。若枚举后数据库已删除，采集器会中止自动建库；若版本出现变化，采集失败，不能据此宣称迁移成功。
+
+### 接入可选的本地存档迁移模块
+
+将 `scripts/adapt/save-store.mjs` 复制到游戏目录，从 `<script type="module">` 导入。它只处理显式约定的 `{version, data}` JSON 字符串。游戏负责正常存档、字段含义及每一步转换。示例：
+
+```js
+import { createSaveStore } from "./save-store.mjs";
+const saves = createSaveStore({
+  storage: localStorage, key: "voyage", version: 3,
+  migrations: {
+    1: old => ({ depth: old.meters, shells: old.bag }),
+    2: old => ({ depth: old.depth, inventory: { shells: old.shells } })
+  },
+  validate: data => [data?.depth, data?.inventory?.shells]
+    .every(n => Number.isSafeInteger(n) && n >= 0)
+});
+const preview = saves.load();
+if (preview.state === "migrated" || preview.state === "recovered") {
+  document.querySelector("#apply").onclick = () => {
+    try { if (preview.commit()) location.reload(); }
+    catch { document.querySelector("#status").textContent = "写入失败，请重新读取存档"; }
+  };
+}
+```
+
+`load()` 只读。`ok` 可继续，`empty` 才表示主档和备份都不存在。`blocked` 时禁止游戏自动新建或覆盖进度，例如双档损坏、未来版本、缺迁移步骤或迁移校验失败。转换和校验函数须同步且无副作用，`validate` 必须返回 `true`。`commit()` 只提交预览时的快照，先把旧档原文存到 `.bak`；从备份恢复则保留备份并把损坏主档原文存到 `.corrupt`。每个后缀只保留一份，需预留键名。提交会检测存档变更并回读新值，localStorage 多键操作没有事务保证；有多个写入方时应由游戏统一协调。
+
+`node scripts/check-save-recovery.mjs` 运行六端 18 步验收；用 `--verify runs/recovery-…` 复核同一冻结包。`loads[].storage` 对应**离开该页面前**（末页为最后输入后）的存储状态。示例在确认前刷新，以便分别检查预览和写入。
+
 ## AI 修复和任务恢复
 
 `off` 为默认值。`repair` 处理能定位到脚本和行号的目标运行时错误；`migrate` 还可尝试补齐 YouTube 就绪事件。要求原游戏先通过交互回放。不会自动迁移任意引擎、重写整套 UI 或修复无法启动的基线。
@@ -126,7 +158,7 @@ CLI 使用 `EASYGAME_AI_BASE_URL`、`EASYGAME_AI_MODEL`、`EASYGAME_AI_KEY`，�
 - 跨模块只尝试给已授权入口中可匹配静态导入的无参调用补传页面元素。不会扩大发送范围去读取被调用模块。应在回放中验证实际效果，例如布局是否生效。模型放弃修复或选择范围外的改动会拒绝补丁。
 - 点击后出现 `ReferenceError` 且是局部变量拼写错误时，compact 使用 Acorn 与 eslint-scope 分析可见变量，模型只能选择当前片段中出现的相近名字。平台往入口插入样式或脚本后，工具先将行列映射回原始入口；无法确认位置则停止。不会自动创建全局变量。
 - 对可精确定位的 `TypeError`，compact 可以反查紧邻的局部声明。异步函数里把本地异步加载结果当对象使用（例如 `const layout = load();` 后读 `layout.tiles.join()`），可补 `await`；把对象方法取出后单独调用导致 `this` 丢失，可在取出时补 `.bind(原对象)`。模型只能确认该操作或放弃。多处消费、来源不明等情形不走这两种自动改写。异步加载本身失败也必须阻止交付。
-- `const layers = ids.map(loadLayer);` 后立即读取 `layers[0].tiles.join()` 时，若能证明 `ids` 是 2–64 个字符串或数字的稠密数组、索引有效、回调为本地异步函数且未遮蔽 `Promise`，可选 `awaitAll` 补成 `await Promise.all(ids.map(loadLayer))`。仍按原顺序启动并发请求，任何分支失败都阻止交付。仅 `stableMs` 等观察窗口内的错误可被可靠捕获，异步保存后应明确等待“保存成功”状态。
+- `const layers = ids.map(loadLayer);` 后立即读取 `layers[0].tiles.join()` 时，若能证明 `ids` 是 2–64 个字符串或数字的稠密数组、索引有效、回调为本地异步函数且未遮蔽 `Promise`，可选 `awaitAll` 补成 `await Promise.all(ids.map(loadLayer))`。也支持内联 `async` 回调和逐项可证明为本地异步调用的 `[loadFloor(), loadSky()]`；跳过混合同步项、稀疏数组、未知调用和生成器。仍按原顺序启动并发请求。仅 `stableMs` 等观察窗口内的错误可被可靠捕获，异步保存后应明确等待“保存成功”状态。
 - 对未分类的运行时拒绝、解析错误（例如损坏存档的 `JSON.parse`），compact 保留 `PAGE_ERROR`、原位置和失败步骤，不请求模型删除异常。单端故障不妨碍其他通过的目标独立封存，检查 `release.json` 的 `targets` 确认可用版本。
 - 如果第一处修复让回放越过失败步骤，又在后面的步骤遇到同一片段另一行可定位的变量或类型错误，程序会在剩余预算内尝试合并修复。`attempts[].operation`、`replayStep` 与 `advancedTo` 可查看进度。每轮从原快照开始，整局通过才会封存。多处串联补丁不写单处修复缓存。
 - 可用 `node "$scripts/adapt/repair-report.mjs" <任务目录>/job.json` 汇总调用、Token、首轮/最终通过和耗时分位；多个任务文件以空格分隔。缓存和模拟结果单列；引擎分组根据本地脚本和调用特征推断，无法确定时记为 `unknown`，不表示承诺支持。

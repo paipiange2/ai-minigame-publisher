@@ -2,6 +2,27 @@
 
 依据 [技术方案 §14](easygame-v3-technical-design.md)。工作目录为仓库根目录，构建前设置 `EASYGAME_ADAPT_HOME` 到仓库 `runs/adapt` 的绝对路径，避免系统盘空间不足。不要把构建缓存放在游戏目录内。
 
+## 2027-01-02 · 封存门禁与 V3.2 / V3.3 双系统复验
+
+- 修补 v3.1 遗留的封存门禁：`adapt.seed` 回放没有 reload/reopen 步骤时，最终快照是存档保留的唯一证据。此前 `finally` 中读取失败只写入 `trace.storageError`、结果仍为 `passed`；现改为成功路径在封存前读取最终快照，失败记录 `storageError` 并抛出 `STORAGE_SNAPSHOT_FAILED`，基线或目标均不封存。交互已失败时保留原错误码（如 `REPLAY_ASSERTION_FAILED`）为 trace 主错误，同时保留 `storageError` 诊断。[repair-report.mjs](../.agents/skills/easygame/scripts/adapt/repair-report.mjs) 词表同步加入该码。
+- [tests/adapt-browser.test.mjs](../tests/adapt-browser.test.mjs) 更新两例注入（枚举后删库、版本被替换）：直接回放以 `STORAGE_SNAPSHOT_FAILED` 拒绝，`steps[0]` 交互仍为 passed、`trace.storage` 保持空；`build` 任务 `failed`、无 `releaseId`、目标 `blocked`。新增交互错误优先案例：断言失败叠加最终快照失败，主错误仍为 `REPLAY_ASSERTION_FAILED`。
+- Windows 全量 `node --test --test-concurrency=2 tests/*.test.mjs` [175 通过、1 项既有跳过](../runs/v33-gate-win-suite.log)；Ubuntu 24.04 WSL（非 root 用户、Node 22.14.0、同版本 Chromium）同批 [175 通过、1 项既有跳过](../runs/eg-v33-linux/suite.log)，含 ffmpeg 真实编码路径。双系统[独立安装](../runs/v33-gate-install-win.log) / [Linux](../runs/eg-v33-linux/install.log) 均通过。Linux 另外通过 `check-saves` 6/6（3 负例被拦截）、`check-save-races` 3 负例拦截后原包可回放、`check-save-migration` 6 端 + 9 场景 + 2 负例、`check-save-recovery` 6/6、`compat` 22/22 构建启动交互（12 verified、10 待官方）；记录在 [runs/eg-v33-linux](../runs/eg-v33-linux/)。Windows 复核 `check-saves` 6/6、`check-save-races`、`check-save-migration` 6 端 + 9 场景 + 2 负例结果一致（[saves](../runs/v33-win-saves.log)、[races](../runs/v33-win-races.log)、[migration](../runs/v33-win-migration.log)）。
+- 本批同时补齐 v3.2 发布任务中心、v3.3 素材与体检的验收说明与在线站介绍（[docs/index.html](index.html)、[CHANGELOG](../CHANGELOG.md)、[README](../README.md) / [README.en](../README.en.md)），版本 `3.3.0` 统一提交。仍为本地浏览器测试，不代表平台审核；百款矩阵 300 个 candidate 仍待官方环境验证。
+
+## 2027-01-01 · IndexedDB 事务回滚与跨标签恢复
+
+- [Windows](../runs/eg-idb-final-win.log) / [Ubuntu](../runs/eg-idb-final-linux/suite.log) 专项各 9/9。真实 Chromium iframe 中 v1→v2 写入成功后删除旧仓库并主动 abort，重开仍为 v1；重试升级、模拟坏档、刷新、从旧仓库恢复、再次重开，六份快照核对版本 `[1,2,2,2,2,2]`、旧数据、损坏原文与新进度。四类延迟拒绝使用录制模拟模型，均只请求一次，未封存失败补丁。
+- 快照新增 `indexedDBVersions`，同库各仓库共用只读事务。另在 Windows 注入枚举后删库及版本变化，两例均记录 `storageError`，未回传虚假快照。当时无导航回放的最终快照失败仅记录诊断，已在 [2027-01-02](#2027-01-02--封存门禁与-v32--v33-双系统复验) 阻止封存并覆盖交互错误优先场景，双系统及六端冻结包复验通过。此批未计入百款分母。
+- [最新预览包](../runs/EasyGame-V3.1-idb-recovery-preview.zip) SHA-256 `bf89659d5ae9eaddc042dda1820ad743a7f88b73d28d5bd89c4ea724c65c0035`，[独立安装通过](../runs/eg-idb-install.log)。
+
+## 2027-01-01 · 异步并发修复、存档恢复模块与重载身份验证
+
+- [本机 Qwen 实测](../runs/async-ai-uyuL1w/report.json) 7/7，通过 9 次模型调用、4,662 tokens 修复 7 个注入案例。新增内联 `async` 映射、数组中的多路异步调用，以及同一局先 `awaitAll` 后 `bind`。逐步检查错误栈、并发顺序、精确补丁及冻结包。`node scripts/check-async-ai.mjs --verify runs/async-ai-uyuL1w` 可离线复验。与既有 Three.js 两端及存档六端合并的[跨系统审计](../runs/eg-identity-audit.json)共 15 个目标，267 步、26 次刷新、18 次关页重开和 100 步额外 SDK 离线回放；其中 9 个模型修复目标首轮 5 个通过、最终 9 个通过。Linux 仅复验 Windows 冻结包，未重复调用模型。
+- 新增 [save-store.mjs](../.agents/skills/easygame/scripts/adapt/save-store.mjs) 和[接入示例](../.agents/skills/easygame/references/adapt-v3.md)。游戏提供版本映射和校验器；先只读预览、确认后提交，保留 `.bak` 和 `.corrupt`，检测过期写入、写入失败与 JSON 损失；双档不可用时不初始化默认进度。12 项单测 + [六端独立回放](../runs/recovery-Rw6rq1/report.json) 每端 18 步、5 次刷新、4 次关页重开，分别验证 v1→v2→v3、坏档恢复、过期预览不能覆盖更新进度、双档损坏拒写，并核对每页结束时的完整存储。命令 `node scripts/check-save-recovery.mjs --verify runs/recovery-Rw6rq1`。[Windows 复验](../runs/recovery-Rw6rq1/recovery-win32-verify_0327af46-022a-460c-b1a6-6d81c0de7cb7.json) 与 [Ubuntu 复验](../runs/eg-identity-linux/save-recovery.log) 均 6/6，含 YouTube / Telegram 模拟 SDK 离线分支。此模块为可选的 localStorage 接入；跨写入方检查不能代替数据库事务。
+- 首次 [Linux 礁群复验](../runs/eg-recovery-linux/reef-resume.log) 第 10 步发现顶层及 iframe 的时间原点同时倒退约 3.4 秒。新回放逐文档记录独立随机 ID，校验新旧文档、嵌入关系和导航类型。仅两边时钟同时回退且身份均更新时允许回退，原始时间仍保留，无 ID 旧记录仍须严格递增。增加合成回退与复用文档反例；同包[复验通过](../runs/eg-identity-linux/reef-resume.log)，未刻意修改系统时钟。
+- [Windows 全量](../runs/eg-identity-win.log) 171/171，[Ubuntu 专项](../runs/eg-identity-linux/suite.log) 93/93，零跳过；[Windows](../runs/eg-identity-install.log) 和 [Ubuntu](../runs/eg-identity-linux/install.log) 独立安装通过。[预览包](../runs/EasyGame-V3.1-recovery-identity-preview.zip) SHA-256 `09e0d361b9e309634a879602aab53d99375afa1f6f1b37195816bdba094aaf10`。新增样本均独立于百款六端；仅本地 Chromium，未做真实账号、云存档或官方平台验证。
+- 下一步：继续测试异步批次的延迟拒绝和错误隔离；为 IndexedDB 旧库升级、事务中断与备份恢复增加跨重开证据。
+
 ## 2027-01-01 · 旧版迁移扩展到 SDK 离线目标分支
 
 - [灯塔拾贝迁移报告 v6](../runs/migration-mqI0Mr/report.json)：六端 24 步迁移全部通过；9 类独立场景覆盖版本不兼容、旧档损坏、双写中断、双档损坏、新档损坏且旧版不兼容、关页重开验证迁移，以及 YouTube / Telegram 目标端的损坏旧档与双写中断。两例 SDK 场景除审计构建期正常 SDK 与 `sdk-offline` 离线回放外，还对冻结版本重新执行 `verifyRelease`，核对 `release.verification.seed`、复验证据和离线恢复分支。两例破坏原档的负例（先删旧键再写坏新档、启动时覆盖损坏新档）均被 `REPLAY_ASSERTION_FAILED` 拦截。

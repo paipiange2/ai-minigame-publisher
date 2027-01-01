@@ -1,0 +1,72 @@
+<!doctype html><meta charset="utf-8"><title>船舱日志</title>
+<output>读取中</output>
+<button id="abort">模拟升级中断</button>
+<button id="upgrade">升级</button>
+<button id="break">模拟损坏</button>
+<button id="restore">从旧版恢复</button>
+<script>
+const statusLine=document.querySelector("output");
+const nameOfDb="voyage";
+const convert=old=>({depth:old.meters,shells:old.bag.length});
+const boot=indexedDB.open(nameOfDb);
+boot.onsuccess=()=>{
+  const db=boot.result;
+  const read=db.transaction(db.version===1?"legacy":"current").objectStore(db.version===1?"legacy":"current").get("slot");
+  read.onsuccess=()=>{
+    const progress=db.version===1?convert(read.result):read.result;
+    statusLine.textContent=Number.isSafeInteger(progress?.depth)?
+      `v${db.version}:${progress.depth}/${progress.shells}`:"损坏";
+    db.close();
+    document.dispatchEvent(new Event("easygame:ready"));
+  };
+};
+function upgrade(abort) {
+  const open=indexedDB.open(nameOfDb,2);
+  open.onupgradeneeded=()=>{
+    const tx=open.transaction;
+    const current=open.result.createObjectStore("current");
+    const read=tx.objectStore("legacy").get("slot");
+    read.onsuccess=()=>{
+      const put=current.put(convert(read.result),"slot");
+      if(abort) put.onsuccess=()=>{
+        open.result.deleteObjectStore("legacy");
+        tx.abort();
+      };
+    };
+  };
+  open.onerror=event=>{
+    event.preventDefault();
+    statusLine.textContent=open.error.name;
+  };
+  open.onsuccess=()=>{
+    open.result.close();
+    statusLine.textContent="升级完成";
+  };
+}
+function write(restore) {
+  const open=indexedDB.open(nameOfDb,2);
+  open.onsuccess=()=>{
+    const db=open.result;
+    const tx=db.transaction(["legacy","current"],"readwrite");
+    const current=tx.objectStore("current");
+    if(restore) {
+      const read=tx.objectStore("legacy").get("slot");
+      read.onsuccess=()=>{
+        const bad=current.get("slot");
+        bad.onsuccess=()=>{
+          current.add(bad.result,"damaged");
+          current.put(convert(read.result),"slot");
+        };
+      };
+    } else current.put({depth:null},"slot");
+    tx.oncomplete=()=>{
+      db.close();
+      statusLine.textContent=restore?"已恢复":"已写入坏档";
+    };
+  };
+}
+document.querySelector("#abort").onclick=()=>upgrade(true);
+document.querySelector("#upgrade").onclick=()=>upgrade(false);
+document.querySelector("#break").onclick=()=>write(false);
+document.querySelector("#restore").onclick=()=>write(true);
+</script>

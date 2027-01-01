@@ -86,24 +86,35 @@ export function typeContext({code,line,column,property,callerLine,callerColumn,f
     if(id.type!=="Identifier") refuse();
     const decl=constant(id),call=decl.init;
     if(!consumer?.async || consumer.generator || owner(decl)!==consumer ||
-       call?.type!=="CallExpression" || call.optional ||
+       !call || call.optional ||
        ["then","catch","finally","constructor","prototype","__proto__"].includes(object.property.name)) refuse();
     adjacent(decl,fault);
     if(batch) {
-      // A concrete, dense array and one local async mapper. Wrapping the
-      // existing call preserves concurrency, order and rejection semantics.
-      const map=call.callee;
-      if(!member(map) || map.property.name!=="map" || call.arguments.length!==1 ||
-         call.arguments[0].type!=="Identifier" || manager.scopes.some(s=>s.set.has("Promise"))) refuse();
-      const list=map.object.type==="Identifier"?constant(map.object).init:map.object;
+      // Join only a dense array of known async calls or a dense literal
+      // mapped by one async callback. Keep the original evaluation order.
+      if(manager.scopes.some(s=>s.set.has("Promise"))) refuse();
+      let list=call;
+      if(call.type==="CallExpression") {
+        const map=call.callee;
+        if(!member(map) || map.property.name!=="map" || call.arguments.length!==1) refuse();
+        const mapper=call.arguments[0];
+        if(mapper.type==="Identifier") asyncLoader(mapper,consumer);
+        else if(!fn(mapper) || !mapper.async || mapper.generator) refuse();
+        list=map.object.type==="Identifier"?constant(map.object).init:map.object;
+        if(list?.type!=="ArrayExpression" ||
+           list.elements.some(n=>n?.type!=="Literal" || !["string","number"].includes(typeof n.value))) refuse();
+      } else if(call.type==="ArrayExpression") {
+        for(const item of call.elements) {
+          if(item?.type!=="CallExpression" || item.optional || item.callee.type!=="Identifier") refuse();
+          asyncLoader(item.callee,consumer);
+        }
+      } else refuse();
       if(list?.type!=="ArrayExpression" || list.elements.length<2 || list.elements.length>64 ||
-         list.elements.some(n=>n?.type!=="Literal" || !["string","number"].includes(typeof n.value)) ||
          receiver.property.value<0 || receiver.property.value>=list.elements.length) refuse();
-      asyncLoader(call.arguments[0],consumer);
       const fix=candidate("awaitAll",decl,call.start,"await Promise.all(");
       return {...fix,end:fix.offset+call.end-call.start};
     }
-    if(call.callee.type!=="Identifier") refuse();
+    if(call.type!=="CallExpression" || call.callee.type!=="Identifier") refuse();
     asyncLoader(call.callee,consumer);
     return candidate("await",decl,call.start,"await ");
   }

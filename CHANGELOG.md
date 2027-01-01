@@ -10,6 +10,20 @@
 
 ---
 
+## v3.3.0 · 素材与体检
+
+- 新增 [素材与体检](.agents/skills/easygame/references/studio-v33.md)，按工程类型、资源、工具及平台配置检查 18 个入口，给出修复建议和优先平台。
+- 新增五种配图、试玩截图、MP4、GIF 和六语文案。默认本地处理，可分别启用 AI 文案与生图。
+- 支持下载独立素材包，编辑并确认应用到发布配置。写入前检查工程变化并备份。
+- `adapt.seed` 回放无重载步骤时，最终存档快照读取失败会以 `STORAGE_SNAPSHOT_FAILED` 阻止封存；已有交互错误保持为主错误。
+
+## v3.2.0 · 发布任务中心
+
+- 后台打包、上传和冻结版本提交，逐平台进度、版本记录和仅重试明确失败项。中断或回执不明需人工核对。
+- 普通发布确认绑定工程、配置与素材摘要。小红书真机预览必须逐包确认，移除永久 `previewConfirmed` 配置。
+- 统计已上线、已提交、已上传、待操作、失败和待核对。新增 `version`、`doctor --environment` 和适配依赖修复入口。
+- [使用说明](.agents/skills/easygame/references/studio-v32.md)。六端适配的本地验收不等同于平台审核。
+
 ## v2.2.0 (`easygame`)
 - **正式更名为 `easygame`**：统一 GitHub 仓库地址、在线站路径、Skill 标识名（`~/.agents/skills/easygame`）与 Release 安装包（`easygame-skill.zip`）。
 - **无痛迁移机制**：安装脚本自动清理旧版 `ai-minigame-publisher` 目录；工作台自动继承 `~/.ai-minigame-publisher/` 中的本地凭证与 AI 配置至 `~/.easygame/`。

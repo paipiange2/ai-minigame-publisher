@@ -13,7 +13,9 @@ const cases=[
   {name:"detached-painter",platform:"taptap-play",operations:["bind"]},
   {name:"two-stage",platform:"telegram-miniapp",operations:["await","bind"],inline:true},
   {name:"parallel-layers",platform:"bilibili-toy",operations:["awaitAll"],batch:true},
-  {name:"late-paint",platform:"youtube-playables",operations:["await"],late:true}
+  {name:"late-paint",platform:"youtube-playables",operations:["await"],late:true},
+  {name:"inline-mapper",platform:"crazygames",operations:["awaitAll"],batch:"inline"},
+  {name:"fan-out-painter",platform:"telegram-miniapp",operations:["awaitAll","bind"],batch:"calls"}
 ];
 const state=text=>({expect:"#state",text,timeoutMs:900,stableMs:100});
 const click=(id,text)=>({click:"#"+id,...state(text),requireChange:true});
@@ -31,7 +33,9 @@ process.env.EASYGAME_ADAPT_HOME=home;
 console.log(home);
 
 function sample({operations,inline,batch,late},fixed=false) {
-  const getLayers=`const layers = ${fixed?"await Promise.all([0,1,2].map(loadLayer))":"[0,1,2].map(loadLayer)"};
+  const tasks=batch==="inline"?"[0,1,2].map(async id => loadLayer(id))":
+    batch==="calls"?"[loadLayer(0), loadLayer(1), loadLayer(2)]":"[0,1,2].map(loadLayer)";
+  const getLayers=`const layers = ${fixed?`await Promise.all(${tasks})`:tasks};
     state.textContent = layers[0].tiles.join("-");`;
   // Layer 0 waits for layer 1, then finishes before 2. Awaiting only the
   // accessed element, or running serially, cannot produce the desired text.
@@ -150,8 +154,8 @@ async function run(c,row) {
 }
 const file=path.join(home,"report.json");
 const report=verify?read(file):{model:settings.model,cases,steps,rows:[]};
-// Older reports predate the parallel-layer and late-paint challenges.
-const active=verify && [3,4].includes(report.cases.length)?cases.slice(0,report.cases.length):cases;
+// Older reports predate the parallel-layer, late-paint and fan-out challenges.
+const active=verify && [3,4,5].includes(report.cases.length)?cases.slice(0,report.cases.length):cases;
 assert.deepEqual(report.cases,active);
 assert.deepEqual(report.steps,steps);
 if(verify) assert.equal(report.rows.length,active.length);

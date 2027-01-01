@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Local Visual Studio Server for easygame (formerly ai-minigame-publisher, v2.2.0)
+ * Local Visual Studio Server for easygame (formerly ai-minigame-publisher)
  * - Zero external npm dependencies (Node 18+ built-ins only)
  * - Beginner-friendly visual platform auth (QR/OAuth interactive login + local Key/Token vault)
  * - Beginner-friendly visual AI configuration with live connection test (optional; zero-LLM works out of the box)
@@ -15,9 +15,13 @@ import http from "node:http";
 import https from "node:https";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn, spawnSync } from "node:child_process";
+import { Worker } from 'node:worker_threads';
+import { applyKit, kitFile } from './promo.mjs';
 import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { inspectProject, loadProjectConfig } from "./publish.mjs";
+import { createPublishJobs, xhsPreview } from './publish-jobs.mjs';
+import { VERSION, repairEnvironment } from './publish-health.mjs';
+import { publishDigest, inspectProject, loadProjectConfig } from "./publish.mjs";
 import { createAdaptApi } from "./adapt/studio-api.mjs";
 import { prepareRelease } from "./adapt/release.mjs";
 import { validateDestinations } from "./adapt/delivery.mjs";
@@ -54,6 +58,8 @@ const MIME_TYPES = {
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".gif": "image/gif",
+  ".mp4": "video/mp4",
+  ".zip": "application/zip",
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
   ".woff": "font/woff",
@@ -301,14 +307,14 @@ function runPublishCli(args, { timeoutMs = 180000, credPath = CREDENTIALS_PATH }
   };
 }
 
-function deliverFrozen(args,credentialsPath) {
+function runCliAsync(args,credentialsPath) {
   return new Promise(resolve=>{
     execFile(process.execPath,[PUBLISH_MJS,...args],{
       env:buildSubprocessEnv(credentialsPath), windowsHide:true,timeout:900000,maxBuffer:8*1024*1024
-    },(error,stdout)=>{
+    },(error,stdout,stderr)=>{
       let json;
       try { json=JSON.parse(stdout); } catch { /* Unknown delivery, do not resubmit. */ }
-      resolve({exitCode:error?.code??0,json});
+      resolve({exitCode:error?.code??0,json,stderr});
     });
   });
 }
@@ -742,9 +748,14 @@ function resolveProjectByName(workspaceDir, nameRaw) {
 const CUSTOMIZED_CONFIG_FIELDS = ["title", "summary", "version", "studioAccentColor", "studioBannerText"];
 const CONFIG_BACKUP_FILE = "publish-fields.json";
 
+function hasOriginalBackup(projectDir) {
+  return [CONFIG_BACKUP_FILE, "index.html", "game.json"].some(name =>
+    fs.existsSync(path.join(projectDir, ".studio-backup", name)));
+}
+
 function backupOriginalFiles(projectDir) {
   const backupDir = path.join(projectDir, ".studio-backup");
-  if (!fs.existsSync(backupDir)) {
+  if (!hasOriginalBackup(projectDir)) {
     const { data } = loadProjectConfig(projectDir);
     const fields = Object.fromEntries(CUSTOMIZED_CONFIG_FIELDS.filter((key) => Object.hasOwn(data, key)).map((key) => [key, data[key]]));
     fs.mkdirSync(backupDir, { recursive: true });
@@ -1173,12 +1184,13 @@ function publishPlatforms(raw) {
   return platforms;
 }
 
-function submissionDetails(projectDir, platforms, config) {
+async function submissionDetails(projectDir, platforms, config) {
   const inspection = inspectProject(projectDir, config);
   const sourceSha256 = platforms.some(({ id }) => CANVAS_TARGET_IDS.includes(id))
     ? readCanvasRelease(inspection)?.sourceSha256
     : undefined;
   const details = {
+    inputDigest: await publishDigest(projectDir,config),
     title: config.title || inspection.inferredTitle || path.basename(projectDir),
     summary: config.summary || inspection.inferredSummary || "",
     version: config.version || "1.0.0",
@@ -1214,6 +1226,9 @@ export function createStudioServer({
   }
   let adapt = workspaceApi(absWorkspace);
   const pendingSubmissions = new Map();
+  const jobs = createPublishJobs(settingsPath);
+  let repairing = false;
+  const promoBusy = new Set();
   let previewOriginPromise;
 
   // Project-controlled files are served by a separate loopback server with no Studio API routes.
@@ -1317,7 +1332,7 @@ export function createStudioServer({
         const cached = readJsonClean(CATALOG_CACHE_PATH, null);
         return sendJson(res, 200, {
           ok: true,
-          version: "2.2.0",
+          version: VERSION,
           skillName: "easygame",
           legacySkillName: "ai-minigame-publisher",
           workspaceDir: absWorkspace,
@@ -1338,6 +1353,7 @@ export function createStudioServer({
         if (!nextDir || !fs.existsSync(nextDir) || !fs.statSync(nextDir).isDirectory()) {
           throw new Error(`目录不存在或不是有效文件夹：${body.folderPath || "(空)"}`);
         }
+        if (jobs.busyAny || promoBusy.size) return sendJson(res,409,{ok:false,error:'请稍后切换工作区，仍有任务进行中。'});
         if (absWorkspace !== nextDir) adapt = workspaceApi(nextDir);
         absWorkspace = nextDir;
         pendingSubmissions.clear();
@@ -1380,7 +1396,7 @@ export function createStudioServer({
           config: cfg,
           canvasRules,
           canvasTargets: canvasRules ? CANVAS_TARGET_IDS : [],
-          hasBackup: fs.existsSync(path.join(projDir, ".studio-backup")),
+          hasBackup: hasOriginalBackup(projDir),
           hasCoverPng: fs.existsSync(path.join(projDir, "cover.png")) || fs.existsSync(path.join(projDir, "cover.jpg")),
           hasCoverWebp: fs.existsSync(path.join(projDir, "cover.webp")),
           previewUrl,
@@ -1451,12 +1467,67 @@ export function createStudioServer({
         return sendJson(res, 200, await runAiModifyProject(projDir, body.instruction, settingsPath, credentialsPath));
       }
 
+      if (req.method === 'GET' && pathname === '/api/promo/file') {
+        const query=reqUrl.searchParams;
+        const project=resolveProjectByName(absWorkspace,query.get('projectName'));
+        const name=query.get('file');
+        const file=kitFile(project,query.get('id'),name);
+        return serveFile(res,file,{'Content-Security-Policy':"default-src 'none'; sandbox",
+          'Content-Disposition':`${query.has('download')?'attachment':'inline'}; filename="${name}"`});
+      }
+      if (req.method === 'POST' && ['/api/promo','/api/promo/apply'].includes(pathname)) {
+        const body=JSON.parse(await readRequestBody(req,32768));
+        const project=resolveProjectByName(absWorkspace,body.projectName);
+        if (repairing || jobs.busy(project) || promoBusy.has(project))
+          return sendJson(res,409,{ok:false,error:'当前项目已有任务，请稍后再试。'});
+        promoBusy.add(project);
+        try {
+          if (pathname==='/api/promo/apply') {
+            if (body.confirm!==true) return sendJson(res,409,{ok:false,error:'请确认要应用的文案和图片。'});
+            const result=await applyKit(project,body);
+            pendingSubmissions.clear();
+            return sendJson(res,200,result);
+          }
+          const registry=readJsonClean(PLATFORMS_PATH);
+          const platforms=body.platforms ? publishPlatforms(body.platforms) : registry.platforms;
+          const {config}=projectConfigWithVaultDefaults(project,credentialsPath);
+          const env=buildSubprocessEnv(credentialsPath);
+          const configuredKeys=platforms.flatMap(p=>p.requiredEnv || []).filter(key=>env[key]?.trim());
+          const options={parts:body.parts,languages:body.languages,seconds:body.seconds,ai:body.ai,
+            imageModel:body.imageModel,style:body.style,configuredKeys};
+          const settings=options.ai && options.ai!=='off' ? loadLlmSettings(settingsPath) : undefined;
+          const result=await new Promise((resolve,reject)=>{
+            const worker=new Worker(new URL('./promo-worker.mjs',import.meta.url),{
+              workerData:{project,registry,platforms,config,options,settings},execArgv:[]
+            });
+            worker.once('message',resolve);
+            worker.once('error',reject);
+            worker.once('exit',()=>reject(Error('素材任务意外结束。')));
+          });
+          return sendJson(res,result.ok?200:400,result);
+        } finally { promoBusy.delete(project); }
+      }
+
       if (req.method === "GET" && pathname === "/api/doctor") {
         const checkAuth = reqUrl.searchParams.get("auth") !== "0";
         const args = ["doctor", "--json"];
         if (checkAuth) args.splice(1, 0, "--auth");
-        const resDoc = runPublishCli(args, { timeoutMs: 60000, credPath: credentialsPath });
+        if (reqUrl.searchParams.get('environment') === '1') args.push('--environment');
+        const resDoc = await runCliAsync(args,credentialsPath);
         return sendJson(res, 200, { ok: resDoc.exitCode === 0, doctor: resDoc.json, stderr: resDoc.stderr });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/environment/repair') {
+        const body = JSON.parse(await readRequestBody(req));
+        if (body.confirm !== true || repairing || jobs.busyAny || promoBusy.size)
+          return sendJson(res,409,{ok:false,error:'请确认安装，并等待其他任务结束。'});
+        repairing = true;
+        try {
+          await repairEnvironment();
+          return sendJson(res,200,{ok:true});
+        } catch {
+          return sendJson(res,500,{ok:false,error:'修复未完成。请检查 npm、网络和目录写入权限，或按自检提示手动安装。'});
+        } finally { repairing = false; }
       }
 
       if (req.method === "POST" && pathname === "/api/setup") {
@@ -1464,7 +1535,7 @@ export function createStudioServer({
         const ids = Array.isArray(body.platforms) ? body.platforms.filter(Boolean).join(",") : "";
         const args = ["setup", "--yes", "--json"];
         if (ids) args.splice(1, 0, "--platforms", ids);
-        const resSet = runPublishCli(args, { timeoutMs: 300000, credPath: credentialsPath });
+        const resSet = await runCliAsync(args,credentialsPath);
         return sendJson(res, 200, { ok: resSet.exitCode === 0, result: resSet.json, stderr: resSet.stderr });
       }
 
@@ -1473,8 +1544,14 @@ export function createStudioServer({
         const ids = Array.isArray(body.platforms) ? body.platforms.filter(Boolean).join(",") : "";
         const args = ["login", "--json"];
         if (ids) args.splice(1, 0, "--platforms", ids);
-        const resLogin = runPublishCli(args, { timeoutMs: 60000, credPath: credentialsPath });
+        const resLogin = await runCliAsync(args,credentialsPath);
         return sendJson(res, 200, { ok: resLogin.exitCode === 0, result: resLogin.json, stderr: resLogin.stderr });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/publish/jobs') {
+        const dir = resolveProjectByName(absWorkspace,reqUrl.searchParams.get('projectName'));
+        const id = reqUrl.searchParams.get('id');
+        return sendJson(res,200,{ok:true,tasks:jobs.list(dir),result:id ? jobs.result(dir,id) : undefined});
       }
 
       if (req.method === "POST" && ["/api/publish", "/api/publish/prepare"].includes(pathname)) {
@@ -1482,11 +1559,24 @@ export function createStudioServer({
         const launchpadOrigin = pathname === "/api/publish" ? await previewOrigin() : null;
         const projDir = resolveProjectByName(absWorkspace, body.projectName);
         const platforms = publishPlatforms(body.platforms);
+        if (repairing || promoBusy.has(projDir) || jobs.busy(projDir)) return sendJson(res,409,{ok:false,error:'该项目正在发布，请等待当前任务结束。'});
+        const ids = platforms.map(p=>p.id);
+        const previous = jobs.list(projDir);
+        const retry = previous[0];
+        if (body.retryOf && (!retry || retry.id !== body.retryOf || !retry.retry.length ||
+            retry.retry.length !== ids.length || !ids.every(id=>retry.retry.includes(id)) ||
+            retry.releaseId !== body.releaseId || (pathname === '/api/publish' && retry.action !== body.action)))
+          return sendJson(res,409,{ok:false,error:'重试范围已变化，请刷新任务中心。'});
+        const launch = async (args,metadata) => {
+          const url = `${launchpadOrigin}/launchpad/${encodeProjectName(body.projectName)}`;
+          const job = jobs.start(projDir,{platforms:ids, ...metadata},args,buildSubprocessEnv(credentialsPath),url);
+          if (body.background === true) return sendJson(res,202,{ok:true,jobId:job.id});
+          return sendJson(res,200,await job.result);
+        };
         if ("releaseId" in body) {
           const {releaseId}=body;
           if(!adaptV3 || typeof releaseId!=="string" || platforms.length!==body.platforms.length)
             return sendJson(res,400,{ok:false,error:"无效的冻结版本或平台"});
-          const ids=platforms.map(p=>p.id);
           const pending=pendingSubmissions.get(body.confirmationToken);
           if (pathname==="/api/publish") pendingSubmissions.delete(body.confirmationToken);
           try {
@@ -1511,26 +1601,44 @@ export function createStudioServer({
             if(body.action!=="submit" || !pending || pending.releaseId!==releaseId || pending.studioOrigin!==studioOrigin ||
                 pending.expiresAt<=Date.now() || pending.scopeDigest!==frozen.scopeDigest)
               return sendJson(res,409,{ok:false,error:"适配版本确认已失效，请重新核对"});
-            const result=await deliverFrozen(["run",projDir,"--release",releaseId,"--platforms",ids.join(","),
-              "--execute","--confirm-submit","--scope",pending.scope,"--json"],credentialsPath);
-            return sendJson(res,200,{ok:result.exitCode===0 && !!result.json?.ok,report:result.json,
-              error:result.json?.error||(!result.json?"未取得明确回执，请先核对平台状态。":undefined),
-              launchpadUrl:`${launchpadOrigin}/launchpad/${encodeProjectName(body.projectName)}`});
+            return await launch(["run",projDir,"--release",releaseId,"--platforms",ids.join(","),
+              "--execute","--confirm-submit","--scope",pending.scope,"--json"],
+              {action:'submit',releaseId,version:frozen.metadata.version,inputDigest:frozen.sourceTreeSha256});
           } catch(err) { return sendJson(res,409,{ok:false,code:err.code,error:err.message}); }
         }
         const { config, changed } = projectConfigWithVaultDefaults(projDir, credentialsPath);
-        if (pathname === "/api/publish/prepare") {
-          const { details, scope } = submissionDetails(projDir, platforms, config);
+        const preparing = pathname === '/api/publish/prepare';
+        const action = preparing ? 'submit' : (body.action ?? 'pack');
+        const { details, scope } = await submissionDetails(projDir, platforms, config);
+        if (repairing || promoBusy.has(projDir) || jobs.busy(projDir) || jobs.list(projDir)[0]?.id !== previous[0]?.id ||
+            projDir !== resolveProjectByName(absWorkspace,body.projectName) ||
+            JSON.stringify(config) !== JSON.stringify(projectConfigWithVaultDefaults(projDir,credentialsPath).config))
+          return sendJson(res,409,{ok:false,error:'检查期间项目或任务状态发生变化，请刷新后重试。'});
+        const { inputDigest } = details;
+        if (action === 'submit') {
+          for (const platform of platforms) {
+            const preview = previous.find(t=>t.action==='preview' && t.platforms.includes(platform.id));
+            if (preview && preview.inputDigest !== inputDigest)
+              return sendJson(res,409,{ok:false,error:`${platform.name} 预览后工程内容已变化，请重新上传预览。`});
+            if (platform.id === 'xiaohongshu-widget') {
+              const xhs = xhsPreview(projDir);
+              if (!xhs || xhs.id !== preview?.previewId)
+                return sendJson(res,409,{ok:false,error:'请先上传小红书预览并扫码验证当前版本。'});
+              details.xhs = xhs;
+            }
+          }
+        }
+        if (preparing) {
           const now = Date.now();
           for (const [token, pending] of pendingSubmissions) {
             if (pending.expiresAt <= now) pendingSubmissions.delete(token);
           }
           if (pendingSubmissions.size >= 64) pendingSubmissions.delete(pendingSubmissions.keys().next().value);
           const confirmationToken = randomUUID();
-          pendingSubmissions.set(confirmationToken, { scope, studioOrigin, expiresAt: now + SUBMISSION_TTL_MS });
+          pendingSubmissions.set(confirmationToken, { scope, previewId:details.xhs?.id, studioOrigin, expiresAt: now + SUBMISSION_TTL_MS });
           return sendJson(res, 200, { ok: true, confirmationToken, details });
         }
-        const action = body.action ?? "pack";
+
         if (!["pack", "preview", "submit"].includes(action)) {
           return sendJson(res, 400, { ok: false, error: "无效的发布操作。" });
         }
@@ -1538,7 +1646,8 @@ export function createStudioServer({
           const pending = pendingSubmissions.get(body.confirmationToken);
           pendingSubmissions.delete(body.confirmationToken);
           if (!pending || pending.studioOrigin !== studioOrigin || pending.expiresAt <= Date.now() ||
-              pending.scope !== submissionDetails(projDir, platforms, config).scope) {
+              pending.scope !== scope || pending.previewId !== details.xhs?.id ||
+              (details.xhs && body.xhsPreviewConfirmed !== true)) {
             return sendJson(res, 409, { ok: false, error: "正式发布确认已失效。请核对项目和目标平台后重新确认。" });
           }
         }
@@ -1546,22 +1655,14 @@ export function createStudioServer({
           fs.writeFileSync(path.join(projDir, "publish.config.json"), JSON.stringify(config, null, 2), "utf8");
         }
         const outDir = path.join(projDir, "dist-publish");
-        const launchpadUrl = `${launchpadOrigin}/launchpad/${encodeProjectName(body.projectName)}`;
+
         const args = [action === "pack" ? "pack" : "run", projDir, "--platforms", platforms.map(({ id }) => id).join(","), "--out", outDir, "--json"];
-        if (action !== "pack") args.push("--execute");
+        if (action !== "pack") args.push("--execute", "--input-digest",inputDigest);
         if (action === "submit") {
           args.push("--confirm-submit");
-          if (body.xhsPreviewConfirmed) args.push("--xhs-preview-confirmed");
+          if (details.xhs) args.push("--xhs-preview-confirmed");
         }
-        const resPub = runPublishCli(args, { timeoutMs: 300000, credPath: credentialsPath });
-        return sendJson(res, 200, {
-          ok: resPub.exitCode === 0,
-          exitCode: resPub.exitCode,
-          report: resPub.json,
-          error: resPub.json?.error || (resPub.exitCode === 0 ? undefined : "部分平台构建或发布失败，请查看各平台结果。"),
-          launchpadUrl,
-          stderr: resPub.stderr
-        });
+        return await launch(args,{action,version:details.version,inputDigest});
       }
 
       sendJson(res, 404, { ok: false, error: `Not Found: ${pathname}` });
@@ -1602,7 +1703,7 @@ export async function startStudioServer({ port = 4173, workspaceDir = process.cw
 
   const migrated = migrateLegacyUserData();
   const url = `http://127.0.0.1:${chosenPort}`;
-  console.log(`\n🚀 拍片哥EasyGame — AI 小游戏可视化发布工作台 ${adaptV3 ? "V3.1 预览版" : "v2.2"} 已启动：${url}`);
+  console.log(`\n🚀 拍片哥EasyGame — AI 小游戏可视化发布工作台 v${VERSION} 已启动：${url}`);
   console.log(`📁 当前工作区：${path.resolve(workspaceDir)}`);
   if (migrated.length > 0) {
     console.log(`♻️ 已自动继承旧版 ~/.ai-minigame-publisher/ 配置：${migrated.join(", ")} -> ~/.easygame/`);

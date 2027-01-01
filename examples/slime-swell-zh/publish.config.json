@@ -1,0 +1,12 @@
+{
+  "title": "史莱姆膨胀城",
+  "summary": "拖动史莱姆吞掉较小物体，60 秒内与三个对手争夺体积排名。",
+  "version": "1.0.0",
+  "cover": "cover.webp",
+  "platforms": {
+    "bilibili-toy": {
+      "visibility": "public",
+      "category": "GAME"
+    }
+  }
+}

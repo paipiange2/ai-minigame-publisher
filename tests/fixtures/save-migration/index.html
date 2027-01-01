@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>灯塔拾贝</title>
+  <style>
+    body { margin:0; min-height:100dvh; display:grid; place-items:center; text-align:center;
+      font:16px system-ui; color:#f3f7ff; background:linear-gradient(#2a5a8c,#0b1a2e) }
+    main { width:min(92%,360px) }
+    strong { color:#ffe49b; font-size:2rem; font-variant-numeric:tabular-nums }
+    button { padding:12px; border:0; border-radius:12px; font:inherit; background:#cfe6ff; color:#123 }
+    button:disabled { opacity:.55 }
+    #clear { background:transparent; color:white; text-decoration:underline }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>灯塔拾贝</h1>
+    <p>在 30 米以内，恰好集齐 8 颗珍珠。</p>
+    <p>深度 <strong id="depth">…</strong> 米　珍珠 <strong id="pearls">…</strong> 颗</p>
+    <p id="status" role="status">读取中</p>
+    <button id="reef">珊瑚礁 · 12 米<br>拾 3 颗</button>
+    <button id="cave">海底洞 · 17 米<br>拾 5 颗</button>
+    <p>
+      <button id="migrate" hidden>迁移旧存档</button>
+      <button id="ignore" hidden>忽略并开始新航程</button>
+      <button id="clear">清空存档</button>
+    </p>
+  </main>
+  <script type="module">
+    const $ = selector => document.querySelector(selector);
+    const oldKey = "lighthouse.save.v1";
+    const newKey = "lighthouse.save.v2";
+
+    function readNew(raw) {
+      if (raw === null) return { state:"missing" };
+      let data;
+      try { data = JSON.parse(raw); } catch { return { state:"corrupt" }; }
+      if (!data || typeof data !== "object" || data.version !== 2 ||
+          !Number.isInteger(data.depth) || data.depth < 0 ||
+          !Number.isInteger(data.pearls) || data.pearls < 0) return { state:"corrupt" };
+      return { state:"valid", depth:data.depth, pearls:data.pearls };
+    }
+    function readOld(raw) {
+      if (raw === null) return { state:"missing" };
+      let data;
+      try { data = JSON.parse(raw); } catch { return { state:"corrupt" }; }
+      if (!data || typeof data !== "object") return { state:"corrupt" };
+      if (data.version !== 1) return { state:"incompatible" };
+      if (!Number.isInteger(data.depth) || data.depth < 0 ||
+          !Number.isInteger(data.pearls) || data.pearls < 0) return { state:"corrupt" };
+      return { state:"valid", depth:data.depth, pearls:data.pearls };
+    }
+
+    const current = readNew(localStorage.getItem(newKey));
+    const legacy = readOld(localStorage.getItem(oldKey));
+    let depth = 0, pearls = 0;
+    let playing = false, pending = false, canMigrate = false, canIgnore = false, label = "新航程";
+
+    if (current.state === "valid") {
+      depth = current.depth; pearls = current.pearls; playing = true;
+      if (legacy.state === "valid") {
+        // The new save read back successfully, so the pending legacy copy can go.
+        localStorage.removeItem(oldKey);
+        label = "迁移已验证";
+      } else label = "继续航程";
+    } else if (current.state === "corrupt" && legacy.state === "valid") {
+      depth = legacy.depth; pearls = legacy.pearls; canMigrate = true;
+      label = "新存档损坏，已回退旧版";
+    } else if (legacy.state === "valid") {
+      depth = legacy.depth; pearls = legacy.pearls; canMigrate = true;
+      label = "发现旧版存档";
+    } else if (current.state === "corrupt") {
+      canIgnore = true;
+      label = legacy.state === "corrupt" ? "新存档损坏，旧存档也损坏"
+        : legacy.state === "incompatible" ? "新存档损坏，旧版不兼容" : "新存档损坏";
+    } else if (legacy.state === "corrupt") {
+      canIgnore = true; label = "旧存档损坏";
+    } else if (legacy.state === "incompatible") {
+      canIgnore = true; label = "旧版存档不兼容";
+    } else playing = true;
+
+    function render(text) {
+      $("#depth").textContent = depth;
+      $("#pearls").textContent = pearls;
+      $("#status").textContent = text;
+      $("#migrate").hidden = !canMigrate;
+      $("#migrate").disabled = pending || !canMigrate;
+      $("#ignore").hidden = !canIgnore;
+      $("#ignore").disabled = pending;
+      $("#reef").disabled = pending || !playing || depth + 12 > 30 || pearls >= 8;
+      $("#cave").disabled = pending || !playing || depth + 17 > 30 || pearls >= 8;
+      $("#clear").disabled = pending;
+    }
+
+    function dive(meters, count) {
+      depth += meters; pearls += count;
+      localStorage.setItem(newKey, JSON.stringify({ version:2, depth, pearls }));
+      render(depth > 30 || pearls > 8 ? "挑战失败" : pearls === 8 ? "满载而归" : "已保存");
+    }
+    $("#reef").onclick = () => {
+      if (playing && !pending && depth + 12 <= 30 && pearls < 8) dive(12, 3);
+    };
+    $("#cave").onclick = () => {
+      if (playing && !pending && depth + 17 <= 30 && pearls < 8) dive(17, 5);
+    };
+    $("#migrate").onclick = () => {
+      if (!canMigrate || pending) return;
+      // Keep the legacy key until the next boot reads the new save back.
+      localStorage.setItem(newKey, JSON.stringify({ version:2, depth, pearls }));
+      canMigrate = false; pending = true; playing = false;
+      render("迁移完成，刷新后验证");
+    };
+    $("#ignore").onclick = () => {
+      if (!canIgnore || pending) return;
+      depth = 0; pearls = 0; canIgnore = false; playing = true;
+      render("新航程");
+    };
+    $("#clear").onclick = () => {
+      if (pending) return;
+      localStorage.removeItem(newKey);
+      localStorage.removeItem(oldKey);
+      depth = 0; pearls = 0; canMigrate = false; canIgnore = false; playing = true;
+      render("已清空");
+    };
+    render(label);
+    document.dispatchEvent(new Event("easygame:ready"));
+  </script>
+</body>
+</html>

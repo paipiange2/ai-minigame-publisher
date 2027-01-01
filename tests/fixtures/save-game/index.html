@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>拾珠潜航</title>
+  <style>
+    body { margin:0; min-height:100dvh; display:grid; place-items:center; text-align:center;
+      font:16px system-ui; color:#e1fcff; background:linear-gradient(#11798d,#052440) }
+    main { width:min(92%,360px) }
+    strong { color:#ffe49b; font-size:2rem; font-variant-numeric:tabular-nums }
+    button { padding:12px; border:0; border-radius:12px; font:inherit; background:#c1fff1; color:#073d50 }
+    button:disabled { opacity:.55 }
+    fieldset { border:0; padding:0 }
+    #clear { background:transparent; color:white; text-decoration:underline }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>拾珠潜航</h1>
+    <p>在 30 米以内，恰好集齐 8 颗珍珠。</p>
+    <p>深度 <strong id="depth">…</strong> 米　珍珠 <strong id="pearls">…</strong> 颗</p>
+    <p id="status" role="status">读取中</p>
+    <fieldset disabled>
+      <button id="reef">珊瑚礁 · 12 米<br>拾 3 颗</button>
+      <button id="cave">海底洞 · 17 米<br>拾 5 颗</button>
+      <p><button id="clear">清空航程</button></p>
+    </fieldset>
+  </main>
+  <script type="module">
+    const $ = selector => document.querySelector(selector);
+    const key = "pearl-dive.depth";
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open("pearl-dive", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("bag");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+
+    // A successful request can still be rolled back. Wait for the transaction.
+    function bag(mode, operation) {
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction("bag", mode);
+        const request = operation(tx.objectStore("bag"));
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = () => reject(tx.error);
+      });
+    }
+
+    const savedDepth = localStorage.getItem(key);
+    const savedPearls = await bag("readonly", store => store.get("pearls"));
+    let depth = Number(savedDepth ?? 0);
+    let pearls = savedPearls ?? 0;
+    function render(status) {
+      $("#depth").textContent = depth;
+      $("#pearls").textContent = pearls;
+      $("#status").textContent = status;
+      $("#reef").disabled = $("#cave").disabled = depth + 12 > 30 || pearls >= 8;
+      $("fieldset").disabled = false;
+    }
+
+    async function dive(meters, count) {
+      $("fieldset").disabled = true;
+      depth += meters;
+      pearls += count;
+      await bag("readwrite", store => store.put(pearls, "pearls"));
+      localStorage.setItem(key, String(depth));
+      render(depth > 30 || pearls > 8 ? "挑战失败" : pearls === 8 ? "满载而归" : "已保存");
+    }
+    $("#reef").onclick = () => dive(12, 3);
+    $("#cave").onclick = () => dive(17, 5);
+    $("#clear").onclick = async () => {
+      $("fieldset").disabled = true;
+      await bag("readwrite", store => store.delete("pearls"));
+      localStorage.removeItem(key);
+      depth = pearls = 0;
+      render("已清空");
+    };
+    render(savedDepth === null && savedPearls === undefined ? "新航程" : "继续航程");
+    document.dispatchEvent(new Event("easygame:ready"));
+  </script>
+</body>
+</html>

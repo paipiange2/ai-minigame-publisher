@@ -2,6 +2,7 @@
 runs/
 dist/
 dist-publish/
+.studio-backup/
 tmp/
 *.log
 
@@ -10,11 +11,15 @@ tmp/
 .env.*
 publish.config.json
 !examples/**/publish.config.json
+!tests/fixtures/**/publish.config.json
 !publish.config.example.json
 
 # Platform CLI runtime state
 .douyin-interact-bridge-cli/
 .dycard/
+
+# Local assistant notes
+.workbuddy/
 
 # Dependencies & OS noise
 node_modules/

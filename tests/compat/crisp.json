@@ -1,0 +1,765 @@
+{
+  "version": "3.0-100-crisp",
+  "platforms": [
+    "itch-io",
+    "taptap-play",
+    "bilibili-toy",
+    "youtube-playables",
+    "crazygames",
+    "telegram-miniapp"
+  ],
+  "samples": [
+    {
+      "id": "aba-accelb",
+      "title": "ACCEL B",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/accelb/main.js",
+      "dir": "runs/eg100/aba-accelb",
+      "sha256": "fbd074d572e17c5d4f73f94907a80aae52638da97473de72a62c3b27dbe9cdb2",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-aerialbar",
+      "title": "AERIAL BAR",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/aerialbar/main.js",
+      "dir": "runs/eg100/aba-aerialbar",
+      "sha256": "d416cb7cc485273456b57f90bc6f0129e4221fc827ab425dd31b37946bb75844",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-ballsbombs",
+      "title": "BALLS BOMBS",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/ballsbombs/main.js",
+      "dir": "runs/eg100/aba-ballsbombs",
+      "sha256": "8678b7cedb0bae16c289062f54a9b41dbe6b22c317c2d197bcf2a78206cf689f",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-bamboo",
+      "title": "BAMBOO",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/bamboo/main.js",
+      "dir": "runs/eg100/aba-bamboo",
+      "sha256": "ff6db44f171a101af4c88aa3811f91878b255bfaa29510d5316bfc5a3dde7872",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-baroll",
+      "title": "BAROLL",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/baroll/main.js",
+      "dir": "runs/eg100/aba-baroll",
+      "sha256": "5fbd5643cd50671cfb3b906e5a252f3b400d9f7d9d297beb8415ae817e507497",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-breedc",
+      "title": "BREED C",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/breedc/main.js",
+      "dir": "runs/eg100/aba-breedc",
+      "sha256": "f7c541e54fc8269ebde0f58b679c7b7145d969fcd6ac3b43984931ae5689397f",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-bsfish",
+      "title": "BS FISH",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/bsfish/main.js",
+      "dir": "runs/eg100/aba-bsfish",
+      "sha256": "205347abe2988ce6cf44a53ac248e6cf6f1d0a9410797ef4170dca917f548a1c",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-bwalls",
+      "title": "B WALLS",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/bwalls/main.js",
+      "dir": "runs/eg100/aba-bwalls",
+      "sha256": "97169ee2510486f468b1462ddaac89ddd83a3c9c68811a697dd4169e25c5c91c",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-cardq",
+      "title": "CARD Q",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/cardq/main.js",
+      "dir": "runs/eg100/aba-cardq",
+      "sha256": "2af5a4b39e1c128df9b68b2e869d042ef038c55e6d2a8452b8655f5065fec471",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-castn",
+      "title": "CAST N",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/castn/main.js",
+      "dir": "runs/eg100/aba-castn",
+      "sha256": "ef0204650c63c68742962711d37556bdbd600acd3b6cf39a4601df5793ff69d2",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-catapult",
+      "title": "CATAPULT",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/catapult/main.js",
+      "dir": "runs/eg100/aba-catapult",
+      "sha256": "59bf89664f73731dcb09bed45a279aeb0ce8da2f788a2cfc916ed9e147059d45",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-circlew",
+      "title": "CIRCLE W",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/circlew/main.js",
+      "dir": "runs/eg100/aba-circlew",
+      "sha256": "4c72f028b3075da0adfd786b40d956a7a406093c3e50f3a0275c180068f86a47",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-colorroll",
+      "title": "COLOR ROLL",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/colorroll/main.js",
+      "dir": "runs/eg100/aba-colorroll",
+      "sha256": "eba5bd261f7eece66d89dfe12cfcd1930a39a9fae12df9c3797cfeca95d0121c",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-count",
+      "title": "COUNT",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/count/main.js",
+      "dir": "runs/eg100/aba-count",
+      "sha256": "ccaedea62ed74c3fc34b2023ab40e86678f6c2935676323adf5fa0db91fb6a70",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-crossline",
+      "title": "CROSS LINE",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/crossline/main.js",
+      "dir": "runs/eg100/aba-crossline",
+      "sha256": "2f82dffbeadd7b19a32adff4b7fba16c8bb9c09c5917c2fc55af3ca801435283",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-descents",
+      "title": "DESCENT S",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/descents/main.js",
+      "dir": "runs/eg100/aba-descents",
+      "sha256": "89caa42128f887d727b9c09a7f9cd7ca16c6d99b4845c7e3aec6a4e6eea7d853",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-divarr",
+      "title": "DIVARR",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/divarr/main.js",
+      "dir": "runs/eg100/aba-divarr",
+      "sha256": "56bbb0d5213433189e2a8477628560df9ea9b683738591824a35cc14e16cae82",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-dlaser",
+      "title": "D LASER",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/dlaser/main.js",
+      "dir": "runs/eg100/aba-dlaser",
+      "sha256": "dafd9e4ef22398d86c763dada05e61bdb58cb58a4625636485e489216d09916e",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-dmissile",
+      "title": "D MISSILE",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/dmissile/main.js",
+      "dir": "runs/eg100/aba-dmissile",
+      "sha256": "89235f197994d0ad0e8acfe59d016fdd94ec77c14ac90a5bab21234198855d7e",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-findastar",
+      "title": "FIND A STAR",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/findastar/main.js",
+      "dir": "runs/eg100/aba-findastar",
+      "sha256": "88ae0a0067594882e5f046e7b20fc75aba85a61568b8c174dd520adf98b20b34",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-floater",
+      "title": "FLOATER",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/floater/main.js",
+      "dir": "runs/eg100/aba-floater",
+      "sha256": "b828740fe9b28f2c7171a39eee56d2a152690f9a4778c70fa9bb82ae8e32ceea",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-floors5",
+      "title": "FLOORS 5",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/floors5/main.js",
+      "dir": "runs/eg100/aba-floors5",
+      "sha256": "96d1c727fda75addd211b5d6bfff215422ddc1bb85771f1a3952714517acf10c",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-forfour",
+      "title": "FORFOUR",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/forfour/main.js",
+      "dir": "runs/eg100/aba-forfour",
+      "sha256": "7f52a77daf5633be3b35c8e237c9f92b0f50c916d40ee56edb82ef3b85088f4d",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-gpress",
+      "title": "G PRESS",
+      "category": "canvas",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/gpress/main.js",
+      "dir": "runs/eg100/aba-gpress",
+      "sha256": "0cb27278e2de4413210bc986aa6d678fb6a88189ee0bbaaaad62a5c6a02cce73",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-grenadier",
+      "title": "GRENADIER",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/grenadier/main.js",
+      "dir": "runs/eg100/aba-grenadier",
+      "sha256": "e2f1ae02d672e1437aa88305bb3eb27c470a450851df8fcaf96cfbef475e61dc",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-hitblowup",
+      "title": "HIT BLOW UP",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/hitblowup/main.js",
+      "dir": "runs/eg100/aba-hitblowup",
+      "sha256": "456bc77f8aaaa64b93a970393ecc65ea8ff2267fead338fdd719507885265c58",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-hoppingp",
+      "title": "HOPPING P",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/hoppingp/main.js",
+      "dir": "runs/eg100/aba-hoppingp",
+      "sha256": "3f2f6748d4ebf0fdbb72192adf64f2f06e803929df3f77ebecddbce5af498190",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-intow",
+      "title": "IN TOW",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/intow/main.js",
+      "dir": "runs/eg100/aba-intow",
+      "sha256": "8dd2e139b1d38a9ff5a42edd7d897f29640eefd587737af51715d748d6ee39df",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-jujump",
+      "title": "JUJUMP",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/jujump/main.js",
+      "dir": "runs/eg100/aba-jujump",
+      "sha256": "d34322665938600636d9c4bee42b06f45de046618ba0ffd7da4d27183d3c385c",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-kite",
+      "title": "KITE",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/kite/main.js",
+      "dir": "runs/eg100/aba-kite",
+      "sha256": "7f0b4c0f70e389389bb7b585708fc93a90aad490b14c39c6323f0dcc4e69918c",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-ladderdrop",
+      "title": "LADDER DROP",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/ladderdrop/main.js",
+      "dir": "runs/eg100/aba-ladderdrop",
+      "sha256": "cc2c64dd2b2d16b8e1582090ecd257ae75788e9739fb8718a4cb0fefe16f0135",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-liedown",
+      "title": "LIE DOWN",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/liedown/main.js",
+      "dir": "runs/eg100/aba-liedown",
+      "sha256": "25e661ccb0485590b8fafbf7c9f55b6e13bf9630b28a2b298fd8ad71f8db4e42",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-liftup",
+      "title": "LIFT UP",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/liftup/main.js",
+      "dir": "runs/eg100/aba-liftup",
+      "sha256": "f7144ca84b58245d9978e1c7c04942e5069383a7b23118411f7551da10f7bb40",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-lightdark",
+      "title": "LIGHT DARK",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/lightdark/main.js",
+      "dir": "runs/eg100/aba-lightdark",
+      "sha256": "a1e4c2a702ec6bbde24c6025b6b614df8d1defadd2656fa9869c91f3c730549e",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-mfield",
+      "title": "M FIELD",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/mfield/main.js",
+      "dir": "runs/eg100/aba-mfield",
+      "sha256": "e2846291570b494d57d97d244a5068accc55476d903fc05cfda4a8bb49d87355",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-molen",
+      "title": "MOLE N",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/molen/main.js",
+      "dir": "runs/eg100/aba-molen",
+      "sha256": "033b26948b0c8eb35bb7436f3c1978c5cfe7329a3de2207f2300be42f9505652",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-mortar",
+      "title": "MORTAR",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/mortar/main.js",
+      "dir": "runs/eg100/aba-mortar",
+      "sha256": "869e08d080326d0e34bc551287987ef452b7329d4105e5b398783f700bba1478",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-mrider",
+      "title": "M RIDER",
+      "category": "multi",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/mrider/main.js",
+      "dir": "runs/eg100/aba-mrider",
+      "sha256": "cb1c5029f92558e8dfcae2550b60949750ddf39c416373449458dfb093dd0b3f",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-notturn",
+      "title": "NOT TURN",
+      "category": "audio",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/notturn/main.js",
+      "dir": "runs/eg100/aba-notturn",
+      "sha256": "1f4c3fa1487fb3b75129b607962f59651e107210449311efcdb451259077715d",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-nsclimb",
+      "title": "NS CLIMB",
+      "category": "audio",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/nsclimb/main.js",
+      "dir": "runs/eg100/aba-nsclimb",
+      "sha256": "3c524ca95c912aa0417d4de0cc0b307ec9ec5ec0ce3acd3665100fb2190f1f47",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-numberball",
+      "title": "NUMBER BALL",
+      "category": "audio",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/numberball/main.js",
+      "dir": "runs/eg100/aba-numberball",
+      "sha256": "0e2029545de4b347ae61136ba24e2382a923490940c6aa283f875f8ae309593a",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-numberline",
+      "title": "NUMBER LINE",
+      "category": "audio",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/numberline/main.js",
+      "dir": "runs/eg100/aba-numberline",
+      "sha256": "04ad423750b27f65ac286c0918eb03fa2b50f7bec57ae7658cba15205cfbc708",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-pairsdrop",
+      "title": "PAIRS DROP",
+      "category": "audio",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/pairsdrop/main.js",
+      "dir": "runs/eg100/aba-pairsdrop",
+      "sha256": "ae3d282f5cdde9e40a16f9e9a293356e341db00ca2931c4e340524258221b9f9",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-photonline",
+      "title": "PHOTON LINE",
+      "category": "audio",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/photonline/main.js",
+      "dir": "runs/eg100/aba-photonline",
+      "sha256": "a65c845371f4b887008ac630f4c7c67f54cf1f9c158eea37666ae5dbfd4c8121",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-pinclimb",
+      "title": "PIN CLIMB",
+      "category": "audio",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/pinclimb/main.js",
+      "dir": "runs/eg100/aba-pinclimb",
+      "sha256": "27b5451cbdffe36edae139ef04bd30e69d328d975966f8044121dc3098c28300",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-portalj",
+      "title": "PORTAL J",
+      "category": "audio",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/portalj/main.js",
+      "dir": "runs/eg100/aba-portalj",
+      "sha256": "25ea1fc6f69840e2092a3df0ae8ff0a6ffd153353a36e22622d2adff318d7bbf",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "aba-reflector",
+      "title": "REFLECTOR",
+      "category": "audio",
+      "upstream": "https://github.com/abagames/crisp-game-lib-games/blob/cfb39d2f988feb5918eb83697145b5a35adabf58/docs/reflector/main.js",
+      "dir": "runs/eg100/aba-reflector",
+      "sha256": "e8d4a0bf78ef885ee9efe0a83178e45d73ed62572b1f2e7db3377d97393c6509",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    }
+  ]
+}

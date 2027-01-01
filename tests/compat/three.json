@@ -1,0 +1,238 @@
+{
+  "version": "3.0-100-three",
+  "platforms": [
+    "itch-io",
+    "taptap-play",
+    "bilibili-toy",
+    "youtube-playables",
+    "crazygames",
+    "telegram-miniapp"
+  ],
+  "samples": [
+    {
+      "id": "three-reef",
+      "title": "珊瑚吞潮",
+      "category": "three",
+      "dir": "runs/eg100/three-reef",
+      "sha256": "49e159e39fc0d0d799249236312d53ccf18009284aafb191e2a0854df8f7a13a",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-vault",
+      "title": "矿井探灯",
+      "category": "three",
+      "dir": "runs/eg100/three-vault",
+      "sha256": "9822d2f866e349bf583daca9ae1d26ff0d537c07beb18ce8825c3697ae5386c4",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-mosaic",
+      "title": "彩窗归位",
+      "category": "three",
+      "dir": "runs/eg100/three-mosaic",
+      "sha256": "bb552d4c53604c8dcca01de36fbdcb2286221753929d07dbeb2a9e9d62d4970a",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-orbit",
+      "title": "轨道三连",
+      "category": "three",
+      "dir": "runs/eg100/three-orbit",
+      "sha256": "13ca1c9de0e112488853c82f4af6448be3f877fc3c9a48d280abba29fe9d96f2",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-scale",
+      "title": "浮岛配重",
+      "category": "three",
+      "dir": "runs/eg100/three-scale",
+      "sha256": "b39b9e4058988658a2019f2c90349abb1f97282cf3e5c3e6941c093479b8988a",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-glacier",
+      "title": "冰川急停",
+      "category": "three",
+      "dir": "runs/eg100/three-glacier",
+      "sha256": "a05a62a947e0185ae9385b1e57de8ec590ee38620c241061c7d56d046206e9d2",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-hooves",
+      "title": "星蹄远征",
+      "category": "three",
+      "dir": "runs/eg100/three-hooves",
+      "sha256": "183b5b9ef4d25b8963ce06764109d5435c672440b18c41d5cc00d80d30b34abf",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-embers",
+      "title": "余烬争夺",
+      "category": "three",
+      "dir": "runs/eg100/three-embers",
+      "sha256": "848e04359711427fac92432b8dbfc80074d82a0bb602d2de54e8c704fd21e86a",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-sentinels",
+      "title": "孤峰哨卫",
+      "category": "three",
+      "dir": "runs/eg100/three-sentinels",
+      "sha256": "337689468d52371204bb807e26a889079ece47b1d6b811816af8e3883738e0d7",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-sluice",
+      "title": "月泉分流",
+      "category": "three",
+      "dir": "runs/eg100/three-sluice",
+      "sha256": "446e551228eb27f8ca9adb33c6551024f312408cb13bfb3298e70d3f8c6fbfda",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-shoal",
+      "title": "浅滩换岸",
+      "category": "three",
+      "dir": "runs/eg100/three-shoal",
+      "sha256": "076cd47fd355a2cd9321dc333b70bdbd9cf877c6b86283fe8e4e0b74595a948c",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-aurora",
+      "title": "极光灯阵",
+      "category": "three",
+      "dir": "runs/eg100/three-aurora",
+      "sha256": "47c580eb8e4650dff8ccaf79d3eb869210f812bf97d55a957067d0b56ed916ac",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-spire",
+      "title": "云顶迁塔",
+      "category": "three",
+      "dir": "runs/eg100/three-spire",
+      "sha256": "3f895de12806c7ee2d9ce10f8bb4ddf83b7fb1355c1abac52df8d2995dbc46a7",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-relics",
+      "title": "遗迹翻晶",
+      "category": "three",
+      "dir": "runs/eg100/three-relics",
+      "sha256": "4509adb9d116e0311efa1818388a011057ad3338d47a471fd0706498b8fd91ea",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "three-freight",
+      "title": "港湾推运",
+      "category": "three",
+      "dir": "runs/eg100/three-freight",
+      "sha256": "d03c4a8222c4b4f3a469c21120de9f52746c4590cd3884420bcb3f497b239138",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    }
+  ]
+}

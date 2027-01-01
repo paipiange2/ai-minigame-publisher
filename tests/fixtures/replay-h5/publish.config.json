@@ -1,0 +1,14 @@
+{
+  "adapt": {
+    "replay": [
+      {"expect":"#time","text":"3"},
+      {"tap":"canvas","position":{"x":0.2,"y":0.5},"expect":"#score","text":"1"},
+      {"drag":"canvas","position":{"x":0.2,"y":0.5},"to":{"x":0.8,"y":0.5},"expect":"#score","text":"2"},
+      {"press":"canvas","key":"ArrowRight","expect":"#score","text":"3"},
+      {"advanceMs":3000,"expect":"#time","text":"0"},
+      {"click":"button","expect":"#score","text":"0"},
+      {"click":"button","expect":"#time","text":"3"},
+      {"advanceMs":1000,"expect":"#time","text":"2"}
+    ]
+  }
+}

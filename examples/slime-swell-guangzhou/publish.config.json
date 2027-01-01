@@ -1,0 +1,17 @@
+{
+  "title": "史莱姆膨胀城 · 广州",
+  "summary": "从广州塔沿珠江一路向东，到珠江新城、琶洲和金融城，吞下小物体争第一，集齐 14 枚地标印记。",
+  "version": "1.2.0",
+  "cover": "pearl-river.png",
+  "platforms": {
+    "bilibili-toy": {
+      "mode": "create",
+      "category": "GAME",
+      "visibility": "public"
+    }
+  },
+  "exclude": [
+    "guangzhou.png",
+    "cover.webp"
+  ]
+}

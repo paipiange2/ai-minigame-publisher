@@ -13,6 +13,11 @@ import zlib from "node:zlib";
 import https from "node:https";
 import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { buildCanvasTarget, CANVAS_TARGET_IDS, readCanvasRelease } from "./canvas-targets.mjs";
+import { prepareRelease } from "./adapt/release.mjs";
+import { confirmRelease, claimSubmission, deliveryResult, remoteReceipt, validateDestinations } from "./adapt/delivery.mjs";
+import { prepareTapAudit } from "./adapt/taptap.mjs";
+import { fail, store } from "./adapt/snapshot.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,6 +63,8 @@ function parseArgs(argv) {
     if (token.startsWith("--")) {
       const eqIdx = token.indexOf("=");
       const key = eqIdx === -1 ? token.slice(2) : token.slice(2, eqIdx);
+      if (["release", "scope", "confirm-scope", "platforms"].includes(key) && Object.hasOwn(flags, key))
+        throw new Error(`请只指定一次 --${key}。`);
       let value = true;
       if (eqIdx !== -1) {
         value = token.slice(eqIdx + 1);
@@ -141,8 +148,10 @@ function collectFiles(rootDir, { extraExcludes = new Set(), skipAbsDir = null } 
   return files;
 }
 
-export function createZipFromDir(sourceDir, outputZipPath, { extraExcludes = new Set(), skipAbsDir = null, prefixDir = "" } = {}) {
+export function createZipFromDir(sourceDir, outputZipPath, { extraExcludes = new Set(), skipAbsDir = null, prefixDir = "", reproducible = false } = {}) {
   const files = collectFiles(sourceDir, { extraExcludes, skipAbsDir });
+  // Frozen games should not depend on host locale or staging timestamps.
+  if (reproducible) files.sort((a, b) => a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0);
   const localParts = [];
   const centralParts = [];
   let offset = 0;
@@ -158,7 +167,9 @@ export function createZipFromDir(sourceDir, outputZipPath, { extraExcludes = new
     const checksum = crc32(raw);
     const rel = prefixDir ? `${prefixDir}/${file.relPath}` : file.relPath;
     const nameBuf = Buffer.from(rel.replace(/\\/g, "/"), "utf8");
-    const { dosDate, dosTime } = toDosDateTime(file.mtime);
+    const { dosDate, dosTime } = reproducible
+      ? { dosDate: 0x21, dosTime: 0 } // 1980-01-01, the first representable ZIP date
+      : toDosDateTime(file.mtime);
 
     const lfh = Buffer.alloc(30);
     lfh.writeUInt32LE(0x04034b50, 0);
@@ -1198,7 +1209,7 @@ function selectPlatforms(registry, flags) {
   return selectedIds.length === 0 ? registry.platforms : selectedIds.map((id) => byId.get(id));
 }
 
-function loadProjectConfig(projectDir, explicitConfigPath) {
+export function loadProjectConfig(projectDir, explicitConfigPath) {
   const candidate = explicitConfigPath
     ? path.resolve(explicitConfigPath)
     : path.join(projectDir, "publish.config.json");
@@ -1213,7 +1224,13 @@ function loadProjectConfig(projectDir, explicitConfigPath) {
 // Project Inspection
 // ============================================================================
 
-function inspectProject(projectDir, config = {}) {
+export function findWebEntry(effectiveRoot) {
+  return ["index.html", "dist/index.html"].find((file) =>
+    fs.statSync(path.join(effectiveRoot, file), { throwIfNoEntry: false })?.isFile()
+  ) || null;
+}
+
+export function inspectProject(projectDir, config = {}) {
   const absDir = path.resolve(projectDir);
   if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
     throw new Error(`项目目录不存在或不是目录：${absDir}`);
@@ -1229,6 +1246,7 @@ function inspectProject(projectDir, config = {}) {
 
   let detectedKind = "unknown";
   let entryFile = null;
+  const webEntry = findWebEntry(effectiveRoot);
 
   const rbxlFile = rootEntries.find((f) => f.endsWith(".rbxl") || f.endsWith(".rbxlx"));
   const apkFile = rootEntries.find((f) => f.endsWith(".apk"));
@@ -1255,12 +1273,9 @@ function inspectProject(projectDir, config = {}) {
   } else if (fs.existsSync(path.join(effectiveRoot, "ProjectSettings", "ProjectVersion.txt"))) {
     detectedKind = "unity";
     entryFile = "ProjectSettings/ProjectVersion.txt";
-  } else if (rootSet.has("index.html")) {
+  } else if (webEntry) {
     detectedKind = "h5-web";
-    entryFile = "index.html";
-  } else if (fs.existsSync(path.join(effectiveRoot, "dist", "index.html"))) {
-    detectedKind = "h5-web";
-    entryFile = "dist/index.html";
+    entryFile = webEntry;
   }
 
   const extraExcludes = new Set(Array.isArray(config.exclude) ? config.exclude : []);
@@ -1396,6 +1411,7 @@ function inspectProject(projectDir, config = {}) {
   return {
     projectDir: absDir,
     effectiveRoot,
+    webRoot: detectedKind === "h5-web" ? path.dirname(path.join(effectiveRoot, entryFile)) : null,
     detectedKind,
     isOpenGame,
     entryFile,
@@ -1561,12 +1577,12 @@ function probePlatformAuth(platform, binPath, cache) {
           const dev = d?.data?.selectedDeveloper;
           cache.taptapAuth = authed
             ? { status: "logged_in", loggedIn: true, account: dev ? `${dev.name} (dev:${dev.id})` : "已登录" }
-            : { status: "not_logged_in", loggedIn: false, detail: "未登录（运行 `taptap-cli auth login`）" };
+            : { status: "not_logged_in", loggedIn: false, detail: "未登录（运行 `taptap-cli auth login --no-wait --json` 获取授权链接）" };
         } catch {
           cache.taptapAuth = { status: "unknown", loggedIn: null, detail: "无法解析 taptap-cli overview 输出" };
         }
       } else {
-        cache.taptapAuth = { status: "not_logged_in", loggedIn: false, detail: "未登录或接口异常（运行 `taptap-cli auth login`）" };
+        cache.taptapAuth = { status: "not_logged_in", loggedIn: false, detail: "未登录或接口异常（运行 `taptap-cli auth login --no-wait --json` 获取授权链接）" };
       }
     }
     return cache.taptapAuth;
@@ -1724,8 +1740,9 @@ function runDoctor(registry, platforms, { checkAuth = false } = {}) {
       autoInstallSupported: Boolean(p.cli?.autoInstallSupported),
       primaryCli: p.cli?.primary ? { name: p.cli.primary, resolvedPath: primaryBin } : null,
       uploadCli: p.cli?.uploadBin ? { name: p.cli.uploadBin, resolvedPath: uploadBin } : null,
-      companionSkill: p.companionSkill ? { name: p.companionSkill, path: companionSkillPath } : null,
+      companionSkill: p.companionSkill ? { name: p.companionSkill, path: companionSkillPath, installed: Boolean(companionSkillPath) } : null,
       companionSkills: companionSkillsStatus,
+      skillsSyncCommand: p.skillsSyncCommand || null,
       envStatus,
       missing,
       authCommand: p.cli?.authCommand || null,
@@ -1781,7 +1798,7 @@ async function runLoginHelper(registry, platforms, { dryRun = false } = {}) {
 
     let loginArgs = [];
     if (item.id === "bilibili-toy") loginArgs = ["login"];
-    else if (item.id === "taptap-maker" || item.id === "taptap-play") loginArgs = ["auth", "login"];
+    else if (item.id === "taptap-maker" || item.id === "taptap-play") loginArgs = ["auth", "login", "--no-wait", "--json"];
     else if (item.id === "douyin-xiaozhan") loginArgs = ["login", "--json"];
     else if (item.id === "douyin-interest-card") loginArgs = ["login", "--platform", "creator", "--json"];
     else if (item.id === "itch-io") loginArgs = ["login"];
@@ -1807,6 +1824,36 @@ async function runLoginHelper(registry, platforms, { dryRun = false } = {}) {
       });
     } else {
       const res = runCommandSafe(binPath, loginArgs, { timeoutMs: 30000 });
+      if (item.id === "taptap-maker" || item.id === "taptap-play") {
+        let data = null;
+        try { data = JSON.parse(res.stdout)?.data || null; } catch { /* ignore */ }
+        if (res.exitCode === 0 && data?.verification_url) {
+          const resumeArgs = [
+            "auth", "login",
+            "--device-code", data.device_code,
+            "--expires-at-unix", String(data.expires_at),
+            "--interval-seconds", String(data.interval || 1)
+          ];
+          actions.push({
+            platformId: item.id,
+            name: item.name,
+            status: "authorization_link_ready",
+            verificationUrl: data.verification_url,
+            nextCommand: `${item.uploadCli?.name || "taptap-cli"} ${resumeArgs.join(" ")}`,
+            expiresIn: data.expires_in || null
+          });
+        } else {
+          actions.push({
+            platformId: item.id,
+            name: item.name,
+            status: "failed",
+            exitCode: res.exitCode,
+            stdout: res.stdout,
+            stderr: res.stderr
+          });
+        }
+        continue;
+      }
       actions.push({
         platformId: item.id,
         name: item.name,
@@ -1846,6 +1893,8 @@ function appendPublishHistory(outDir, report, config) {
       qrCodePath: r.qrCodePath || null,
       zipPath: r.artifact?.zipPath || null,
       zipSha256: r.artifact?.sha256 || null,
+      ...(r.releaseId && { releaseId: r.releaseId, outcome: r.outcome, checksDigest: r.checksDigest,
+        payloadTreeSha256: r.payloadTreeSha256, environment: r.environment, receipt: r.receipt }),
       nextAction: r.nextAction || r.reason || null
     };
   });
@@ -1855,6 +1904,7 @@ function appendPublishHistory(outDir, report, config) {
     mode: report.mode,
     execute: report.execute,
     confirmSubmit: report.confirmSubmit,
+    ...(report.releaseId && { releaseId: report.releaseId, scopeDigest: report.scopeDigest }),
     projectDir: report.inspection.projectDir,
     title: config.title || report.inspection.inferredTitle || path.basename(report.inspection.projectDir),
     version: config.version || "1.0.0",
@@ -1926,13 +1976,66 @@ function readPublishStatus(targetDir, { live = false } = {}) {
   };
 }
 
+function runCompanionSkillSync(platformDef) {
+  const cmd = String(platformDef?.skillsSyncCommand || "").trim();
+  if (!cmd) return null;
+  const binPath = resolveBinary(
+    platformDef.cli?.uploadBin || platformDef.cli?.primary,
+    platformDef.cli?.windowsFallbackPath,
+    platformDef.cli?.unixFallbackPath
+  );
+  if (!binPath) return { status: "skill_sync_failed", syncCmd: cmd, error: "找不到 CLI 可执行文件" };
+  const parts = cmd.split(/\s+/);
+  const res = runCommandSafe(binPath, parts.slice(1), { timeoutMs: 300000 });
+  return { status: res.exitCode === 0 ? "skills_synced" : "skill_sync_failed", syncCmd: cmd, result: res };
+}
+
 async function runSetup(registry, platforms, { executeYes }) {
   const before = runDoctor(registry, platforms);
   const seenInstallCmds = new Set();
+  const seenSkillSyncCmds = new Set();
   const actions = [];
+  const getPlatformDef = (id) => platforms.find((p) => p.id === id) || registry.platforms.find((p) => p.id === id);
 
   for (const item of before.platforms) {
+    const platformDef = getPlatformDef(item.id);
+
     if (item.readiness !== "needs_cli") {
+      if (item.companionSkill && !item.companionSkill.installed && platformDef?.skillsSyncCommand) {
+        const syncCmd = String(platformDef.skillsSyncCommand).trim();
+        if (!executeYes) {
+          actions.push({
+            platformId: item.id,
+            name: item.name,
+            status: "planned_skill_sync",
+            installCmd: item.installHint,
+            syncCmd,
+            authCommand: item.authCommand
+          });
+          continue;
+        }
+        if (seenSkillSyncCmds.has(syncCmd)) {
+          actions.push({
+            platformId: item.id,
+            name: item.name,
+            status: "shared_with_previous_sync",
+            syncCmd
+          });
+          continue;
+        }
+        seenSkillSyncCmds.add(syncCmd);
+        const sync = runCompanionSkillSync(platformDef);
+        actions.push({
+          platformId: item.id,
+          name: item.name,
+          status: sync?.status || "skill_sync_failed",
+          installCmd: item.installHint,
+          syncCmd,
+          authCommand: item.authCommand,
+          ...(sync?.result ? { result: sync.result } : {})
+        });
+        continue;
+      }
       actions.push({
         platformId: item.id,
         name: item.name,
@@ -1970,6 +2073,7 @@ async function runSetup(registry, platforms, { executeYes }) {
         name: item.name,
         status: "planned_install",
         installCmd: item.installHint,
+        syncCmd: platformDef?.skillsSyncCommand || null,
         authCommand: item.authCommand
       });
     } else {
@@ -1999,13 +2103,20 @@ async function runSetup(registry, platforms, { executeYes }) {
           }
         }
       }
+      if (res.exitCode === 0 && item.companionSkill && platformDef?.skillsSyncCommand) {
+        const syncCmd = String(platformDef.skillsSyncCommand).trim();
+        if (!seenSkillSyncCmds.has(syncCmd)) {
+          seenSkillSyncCmds.add(syncCmd);
+          action.skillsSync = runCompanionSkillSync(platformDef);
+        }
+      }
       actions.push(action);
     }
   }
 
   const after = executeYes ? runDoctor(registry, platforms) : before;
   return {
-    ok: actions.every((a) => a.status !== "install_failed"),
+    ok: actions.every((a) => a.status !== "install_failed" && a.status !== "skill_sync_failed" && a.skillsSync?.status !== "skill_sync_failed"),
     executed: executeYes,
     actions,
     doctorAfter: after
@@ -2086,6 +2197,7 @@ function writeUploadChecklist(platform, outDir, inspection, config, zipInfo, war
       "5. 用户确认具体提交内容后，运行 `233 publish <ZIP 路径> --compatibility-reviewed` 保存作品版本。",
       "6. 核对作品编号和版本，用户单独确认提审后运行 `233 game/arraign <gameCode> <gameVersion>`。"
     ] : [
+      platform.id === "youtube-playables" ? "- 上传前，用 [YouTube Playables SDK Test Suite](https://developers.google.com/youtube/gaming/playables/test_suite) 验证加载、首帧和交互就绪。" : "",
       `1. 打开 ${platform.portalUrl} 并登录创作者账号。`,
       zipInfo ? `2. 上传本目录下的 \`${path.basename(zipInfo.zipPath)}\`。` : "2. 按平台要求导入项目源码与素材。",
       "3. 粘贴标题与简介、上传封面图，确认后提交审核。",
@@ -2247,13 +2359,13 @@ document.querySelectorAll('[data-copy]').forEach(btn => {
 // Per-Platform Execution
 // ============================================================================
 
-async function executeForPlatform(platform, { inspection, config, outRoot, mode, execute, confirmSubmit, previewConfirmedFlag = false }) {
+async function executeForPlatform(platform, { inspection, config, outRoot, mode, execute, confirmSubmit, canvasRelease, preparedArtifact, recheck, previewConfirmedFlag = false }) {
   const platOutDir = path.join(outRoot, platform.id);
   const platCfg = (config.platforms && config.platforms[platform.id]) || {};
   const extraExcludes = new Set(Array.isArray(config.exclude) ? config.exclude : []);
   const warnings = [...inspection.warnings];
 
-  if (!platform.acceptedProjectKinds.includes(inspection.detectedKind)) {
+  if (!preparedArtifact && !platform.acceptedProjectKinds.includes(inspection.detectedKind)) {
     return {
       platformId: platform.id,
       name: platform.name,
@@ -2273,9 +2385,8 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
   if (platform.maxBundleSizeMB && inspection.totalSizeMB > platform.maxBundleSizeMB) {
     warnings.push(`当前工程未压缩体积 ${inspection.totalSizeMB} MB，超过该平台常规建议上限 ${platform.maxBundleSizeMB} MB。`);
   }
-  if (platform.id === "youtube-playables" && !inspection.signals.hasYtGameSdk) {
-    warnings.push("未在源码中检测到 `ytgame` / `firstFrameReady` 调用，YouTube Playables 正式提审前需接入官方 Playables SDK。");
-  }
+  const missingYouTubeSdk = platform.id === "youtube-playables" && !inspection.signals.hasYtGameSdk;
+  const youtubeSdkWarning = "未检测到 `ytgame` / `firstFrameReady` 调用，YouTube Playables 正式提审前需接入官方 Playables SDK。";
   if (platform.id === "crazygames" && !inspection.signals.hasCrazyGamesSdk) {
     warnings.push("未检测到 CrazyGames SDK；Basic Launch 可直接提交，如需广告分成与云存档建议接入 CrazyGames SDK v3。");
   }
@@ -2290,6 +2401,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
   }
 
   if (mode === "plan") {
+    if (missingYouTubeSdk) warnings.push(youtubeSdkWarning);
     const doctorInfo = runDoctor({ platforms: [platform] }, [platform]).platforms[0];
     return {
       platformId: platform.id,
@@ -2313,13 +2425,24 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
   fs.mkdirSync(platOutDir, { recursive: true });
   const rawSlug = config.title || inspection.inferredTitle || path.basename(inspection.projectDir);
   const gameSlug = String(rawSlug).replace(/[^\w\u4e00-\u9fa5-]+/g, "_").replace(/^_+|_+$/g, "") || "game";
+  let canvasTarget;
+  if (canvasRelease && CANVAS_TARGET_IDS.includes(platform.id)) {
+    try {
+      const build = buildCanvasTarget(platform.id, canvasRelease);
+      const entryDir = path.join(platOutDir, "build");
+      fs.mkdirSync(entryDir, { recursive: true });
+      fs.writeFileSync(path.join(entryDir, "index.html"), build.html, "utf8");
+      canvasTarget = { ...build.metadata, entryDir };
+    } catch (err) {
+      return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", reason: err.message };
+    }
+  }
+  if (missingYouTubeSdk && !canvasTarget?.sdk) warnings.push(youtubeSdkWarning);
 
   const buildZip = () => {
     const zipTarget = path.join(platOutDir, `${gameSlug}-${platform.id}.zip`);
-    const sourceRoot =
-      inspection.detectedKind === "h5-web" && inspection.entryFile === "dist/index.html" && !config.entryDir
-        ? path.join(inspection.effectiveRoot, "dist")
-        : inspection.effectiveRoot;
+    if (canvasTarget) return createZipFromDir(canvasTarget.entryDir, zipTarget);
+    const sourceRoot = inspection.webRoot || inspection.effectiveRoot;
     return createZipFromDir(sourceRoot, zipTarget, { extraExcludes, skipAbsDir: outRoot });
   };
 
@@ -2957,6 +3080,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
           artifact: zipInfo,
           guidePath,
           portalUrl: platform.portalUrl,
+          ...(canvasTarget && { adaptation: canvasTarget }),
           warnings,
           generatedAt: new Date().toISOString()
         },
@@ -2975,6 +3099,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       artifact: zipInfo,
       guidePath,
       manifestPath,
+      ...(canvasTarget && { adaptation: canvasTarget }),
       warnings,
       nextAction:
         platform.id === "233-leyuan"
@@ -3082,8 +3207,8 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     platform.cli.installHint;
   const manifestPath = path.join(platOutDir, "manifest.json");
 
-  let zipInfo = null;
-  if (inspection.detectedKind === "h5-web" && (mode === "pack" || platform.id === "taptap-maker" || platform.id === "taptap-play" || platform.id === "itch-io")) {
+  let zipInfo = preparedArtifact || null;
+  if (!zipInfo && inspection.detectedKind === "h5-web" && (canvasTarget || mode === "pack" || platform.id === "taptap-maker" || platform.id === "taptap-play" || platform.id === "itch-io")) {
     zipInfo = buildZip();
   }
 
@@ -3099,6 +3224,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
         authCommand: platform.cli.authCommand,
         companionSkill: platform.companionSkill,
         artifact: zipInfo,
+        ...(canvasTarget && { adaptation: canvasTarget }),
         warnings,
         generatedAt: new Date().toISOString()
       },
@@ -3107,6 +3233,15 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     ),
     "utf8"
   );
+
+  if (canvasTarget && !execute) {
+    const guidePath = writeUploadChecklist(platform, platOutDir, inspection, config, zipInfo, warnings);
+    return {
+      platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl,
+      status: "packaged", artifact: zipInfo, guidePath, manifestPath, adaptation: canvasTarget, warnings,
+      nextAction: "平台适配包已生成，可本地试玩；上传请走对应平台的发布流程。"
+    };
+  }
 
   if (!binPath) {
     return {
@@ -3140,7 +3275,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     };
   }
 
-  // 1) TapTap Maker & TapTap Play (verified real taptap-cli flags!)
+  // 1) TapTap Maker & TapTap Play (aligned with taptap-cli 2026.12.x agent contracts)
   if (platform.id === "taptap-maker" || platform.id === "taptap-play") {
     if (!zipInfo) zipInfo = buildZip();
     const devId = platCfg.devId ? String(platCfg.devId).trim() : "";
@@ -3169,24 +3304,98 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     if (platform.id === "taptap-play" && (platCfg.screenOrientation === 0 || platCfg.screenOrientation === 1)) {
       uploadArgs.push("--screen-orientation", String(platCfg.screenOrientation));
     }
-    const upRes = runCommandSafe(binPath, uploadArgs, { cwd: platOutDir, timeoutMs: 300000 });
+    const upRes = runCommandSafe(binPath, uploadArgs, { cwd: path.dirname(zipInfo.zipPath), timeoutMs: 300000 });
     steps.push({ step: uploadCmd, ...upRes });
-    if (upRes.exitCode !== 0) {
+    if (upRes.exitCode !== 0 || (preparedArtifact && remoteReceipt(upRes, uploadCmd).status !== "uploaded")) {
       return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", artifact: zipInfo, steps, warnings };
     }
 
-    if (confirmSubmit) {
-      const payloadFile = path.join(platOutDir, "audit-submit.json");
-      fs.writeFileSync(payloadFile, JSON.stringify({ release_schedule: { kind: "immediate" } }), "utf8");
-      const subArgs = [
-        "audit:submit",
+    // Tap 小游戏：upload-mini-app-package 只产出解析产物，需要 +create-mini-app-version 才得到开发版本
+    if (platform.id === "taptap-maker") {
+      let uploadData = null;
+      try { uploadData = JSON.parse(upRes.stdout)?.data || null; } catch { /* ignore */ }
+      const artifactId = uploadData?.miniAppArtifactId;
+      const taskId = uploadData?.taskId;
+      const versionName = String(platCfg.versionName || config.version || "1.0.0").trim();
+      const validVersion = /^(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})$/.test(versionName);
+      if (!artifactId || !taskId || !validVersion) {
+        warnings.push("Tap 小游戏产物已解析，但未能创建开发版本：缺少 miniAppArtifactId/taskId 或 versionName 不是 x.y.z 格式。");
+        return {
+          platformId: platform.id,
+          name: platform.name,
+          tier: platform.tier,
+          portalUrl: platform.portalUrl,
+          status: "needs_config",
+          artifact: zipInfo,
+          steps,
+          warnings,
+          reason: "Tap 小游戏产物已上传，但未能创建开发版本：缺少 miniAppArtifactId/taskId 或版本号不是 x.y.z 格式。",
+          nextAction: "在 publish.config.json 设置 platforms.taptap-maker.versionName（或 version）为 x.y.z 三段式版本号后重试；详细版本流程可阅读 `taptap-cli skills read taptap-package-management`。"
+        };
+      }
+      const versionKey = `easygame-mini-${crypto.createHash("sha256").update(`${devId}:${appId}:${artifactId}:${versionName}`).digest("hex").slice(0, 16)}`;
+      const verArgs = [
+        "package-management", "+create-mini-app-version",
         "--dev-id", devId,
         "--app-id", appId,
-        "--data", "@audit-submit.json",
-        "--yes",
-        "--json"
+        "--artifact-id", String(artifactId),
+        "--task-id", String(taskId),
+        "--version-name", versionName,
+        "--idempotency-key", versionKey,
+        "--yes", "--json"
       ];
-      const subRes = runCommandSafe(binPath, subArgs, { cwd: platOutDir, timeoutMs: 300000 });
+      const verRes = runCommandSafe(binPath, verArgs, { cwd: platOutDir, timeoutMs: 300000 });
+      steps.push({ step: "package-management +create-mini-app-version", ...verRes });
+      if (verRes.exitCode !== 0) {
+        return {
+          platformId: platform.id,
+          name: platform.name,
+          tier: platform.tier,
+          portalUrl: platform.portalUrl,
+          status: "failed",
+          artifact: zipInfo,
+          steps,
+          warnings,
+          reason: "Tap 小游戏产物已上传，但创建开发版本失败（package-management +create-mini-app-version）。"
+        };
+      }
+    }
+
+    if (!confirmSubmit) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "uploaded",
+        artifact: zipInfo,
+        steps,
+        warnings,
+        nextAction: "TapTap 包体已上传。确认无误后加 --confirm-submit，先复核并预检，无阻塞项再调用 `taptap-cli app submit-review` 提审。"
+      };
+    }
+
+    // 冻结版本发布链路（--release）保持 prepareTapAudit + audit:submit 契约
+    if (preparedArtifact) {
+      try { recheck(); } catch (err) {
+        return { status: "uploaded", code: "RELEASE_STALE", remote: [remoteReceipt(upRes, uploadCmd)],
+          reason: err.message, nextAction: "包体已上传，但复查失败，已停止提审。请在平台核对包体。" };
+      }
+      const auditPayloadFile = path.join(platOutDir, "audit-submit.json");
+      fs.writeFileSync(auditPayloadFile, JSON.stringify({ release_schedule: { kind: "immediate" } }), "utf8");
+      if (platform.id === "taptap-play") {
+        const stopped = prepareTapAudit({
+          upload: upRes, dir: platOutDir, expected: platCfg.expectedH5VersionId,
+          scope: ["--dev-id", devId, "--app-id", appId], recheck, scheduleFile: "@audit-submit.json",
+          run: (args) => runCommandSafe(binPath, args, { cwd: platOutDir, timeoutMs: 120000 })
+        });
+        if (stopped) return stopped;
+      }
+      const subRes = runCommandSafe(
+        binPath,
+        ["audit:submit", "--dev-id", devId, "--app-id", appId, "--data", "@audit-submit.json", "--yes", "--json"],
+        { cwd: platOutDir, timeoutMs: 300000 }
+      );
       steps.push({ step: "audit:submit", ...subRes });
       return {
         platformId: platform.id,
@@ -3200,25 +3409,99 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       };
     }
 
+    // 提审流程：prepare-review-snapshot → precheck-review → 确认后 submit-review（同一 release_schedule 与同一 scope）
+    const snapRes = runCommandSafe(
+      binPath,
+      ["app", "prepare-review-snapshot", "--dev-id", devId, "--app-id", appId, "--json"],
+      { cwd: platOutDir, timeoutMs: 120000 }
+    );
+    steps.push({ step: "app prepare-review-snapshot", ...snapRes });
+    if (snapRes.exitCode !== 0) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "failed",
+        artifact: zipInfo,
+        steps,
+        warnings,
+        reason: "生成审核复核快照失败（taptap-cli app prepare-review-snapshot）。"
+      };
+    }
+
+    const payloadFile = path.join(platOutDir, "review-release.json");
+    fs.writeFileSync(payloadFile, JSON.stringify({ release_schedule: { kind: "immediate" } }), "utf8");
+    const preRes = runCommandSafe(
+      binPath,
+      ["app", "precheck-review", "--dev-id", devId, "--app-id", appId, "--data", "@review-release.json", "--json"],
+      { cwd: platOutDir, timeoutMs: 300000 }
+    );
+    steps.push({ step: "app precheck-review", ...preRes });
+    if (preRes.exitCode !== 0) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "failed",
+        artifact: zipInfo,
+        steps,
+        warnings,
+        reason: "TapTap 提审预检失败（taptap-cli app precheck-review）。"
+      };
+    }
+    let preData = null;
+    try { preData = JSON.parse(preRes.stdout)?.data || null; } catch { /* ignore */ }
+    const blockers = Array.isArray(preData?.blockers) ? preData.blockers : [];
+    if (!preData || blockers.length > 0) {
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: "precheck_blocked",
+        artifact: zipInfo,
+        steps,
+        warnings,
+        precheck: preData,
+        reason: preData ? `TapTap 提审预检存在 ${blockers.length} 个阻塞项，已停止提交。` : "无法解析 TapTap 提审预检结果，已停止提交。",
+        nextAction: "按预检 blockers / warnings 处理后再重跑 --execute --confirm-submit。"
+      };
+    }
+
+    const submitKey = String(
+      platCfg.submitIdempotencyKey ||
+      `easygame-submit-${crypto.createHash("sha256").update(`${devId}:${appId}:${zipInfo.sha256}`).digest("hex").slice(0, 16)}`
+    ).trim();
+    const subArgs = [
+      "app", "submit-review",
+      "--dev-id", devId,
+      "--app-id", appId,
+      "--data", "@review-release.json",
+      "--idempotency-key", submitKey,
+      "--yes",
+      "--json"
+    ];
+    const subRes = runCommandSafe(binPath, subArgs, { cwd: platOutDir, timeoutMs: 300000 });
+    steps.push({ step: "app submit-review", ...subRes });
     return {
       platformId: platform.id,
       name: platform.name,
       tier: platform.tier,
       portalUrl: platform.portalUrl,
-      status: "uploaded",
+      status: subRes.exitCode === 0 ? "submitted" : "failed",
       artifact: zipInfo,
       steps,
       warnings,
-      nextAction: "TapTap 包体已上传。确认无误后加 --confirm-submit 调用 `taptap-cli audit:submit` 提审。"
+      precheck: preData
     };
   }
 
   // 2) Bilibili Toy (verified real toy v0.9.0 flags!)
   if (platform.id === "bilibili-toy") {
     const modeCmd = platCfg.mode === "update" ? "update" : "create";
-    const targetPath = inspection.detectedKind === "h5-web" && inspection.entryFile === "dist/index.html" && !config.entryDir
-      ? path.join(inspection.effectiveRoot, "dist")
-      : inspection.effectiveRoot;
+    const targetPath = preparedArtifact?.payloadDir || canvasTarget?.entryDir || inspection.webRoot || inspection.effectiveRoot;
 
     const args = [modeCmd];
     if (modeCmd === "update" && platCfg.toyId) {
@@ -3253,6 +3536,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       status: res.exitCode === 0 ? (confirmSubmit ? "submitted" : "uploaded") : (needsAuth ? "needs_auth" : "failed"),
       command: `toy ${args.join(" ")}`,
       commandResult: res,
+      ...(canvasTarget && { artifact: zipInfo, adaptation: canvasTarget }),
       warnings,
       nextAction: needsAuth
         ? "请先执行 `toy login` 登录 B 站创作者账号后重试。"
@@ -3835,6 +4119,10 @@ function printHumanDoctor(report) {
 }
 
 function printHumanRunReport(report) {
+  if (report.releaseId) {
+    console.log(`冻结版本: ${report.releaseId}\n${JSON.stringify(report.metadata)}\n${JSON.stringify(report.destinations)}`);
+    if (report.scope) console.log(`确认有效至 ${new Date(report.expiresAt).toISOString()} | --scope ${report.scope}`);
+  }
   console.log(`执行模式: ${report.mode} | execute=${report.execute} | confirmSubmit=${report.confirmSubmit}`);
   console.log(`项目: ${report.inspection.projectDir} (${report.inspection.detectedKind}, ${report.inspection.totalSizeMB} MB)`);
   console.log(`输出目录: ${report.outDir}`);
@@ -3868,15 +4156,23 @@ async function main() {
         "  node publish.mjs plan <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--json]",
         "  node publish.mjs pack <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--open] [--json]",
         "  node publish.mjs run  <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--execute] [--confirm-submit] [--xhs-preview-confirmed] [--open] [--json]",
+        "  node publish.mjs plan|pack|run <projectDir> --release rel_<id> [--platforms a,b] [--json]",
+        "  正式提交冻结版本: run ... --platforms a,b --execute --confirm-submit --scope <plan.scope>（5 分钟内一次有效）",
         "  node publish.mjs status <outDirOrProjectDir> [--live] [--json]",
         "  node publish.mjs open <outDir>",
-        "  node publish.mjs create-taptap-draft <projectDir> --dev-id <id> [--title <name>] [--category casual] [--package-type h5] [--yes] [--json]",
+        "  node publish.mjs create-taptap-draft <projectDir> --dev-id <id> [--title <name>] [--category casual] [--package-type h5] [--idempotency-key <key>] [--yes] [--json]",
         "  node publish.mjs xhs <audit|whoami|login|config|list|status|edit|dev|install-skills> [args...] [--json]"
       ].join("\n"));
       process.exitCode = 0;
       return;
     }
 
+    if (Object.hasOwn(flags, "release") && !["plan", "pack", "run"].includes(command))
+      throw new Error("--release 仅支持 plan、pack、run");
+    if (Object.hasOwn(flags, "scope") || Object.hasOwn(flags, "confirm-scope")) {
+      if (!flags.release || !flags["confirm-submit"] || (Object.hasOwn(flags, "scope") && Object.hasOwn(flags, "confirm-scope")))
+        throw new Error("--scope 仅用于确认冻结版本提交");
+    }
     if (command === "studio") {
       const { startStudioServer } = await import("./studio.mjs");
       const workspaceDir = flags.workspace || positionals[0] || process.cwd();
@@ -3920,19 +4216,30 @@ async function main() {
       const category = String(flags.category || "casual").trim();
       const packageType = String(flags["package-type"] || "h5").trim();
       const executeYes = Boolean(flags.yes);
+      const idempotencyKey = String(
+        flags["idempotency-key"] ||
+        `easygame-create-${crypto.createHash("sha256").update(`${devId}:${title}:${category}:${packageType}`).digest("hex").slice(0, 16)}`
+      ).trim();
       const tmpPayloadDir = fs.mkdtempSync(path.join(os.tmpdir(), "taptap-draft-"));
       const payloadName = "create-app.json";
       fs.writeFileSync(
         path.join(tmpPayloadDir, payloadName),
-        JSON.stringify({ title, category, developer_role: "developer", package_type: packageType }),
+        JSON.stringify({ title, category, package_type: packageType }),
         "utf8"
       );
-      const args = ["game:create", "--dev-id", devId, "--data", `@${payloadName}`, executeYes ? "--yes" : "--dry-run", "--json"];
+      const args = [
+        "app", "create",
+        "--dev-id", devId,
+        "--data", `@${payloadName}`,
+        "--idempotency-key", idempotencyKey,
+        executeYes ? "--yes" : "--dry-run",
+        "--json"
+      ];
       const res = runCommandSafe(tapBin, args, { cwd: tmpPayloadDir, timeoutMs: 60000 });
       try { fs.rmSync(tmpPayloadDir, { recursive: true, force: true }); } catch { /* ignore */ }
       let parsed = null;
       try { parsed = JSON.parse(res.stdout); } catch { /* ignore */ }
-      const out = { ok: res.exitCode === 0, executed: executeYes, devId, title, category, packageType, exitCode: res.exitCode, response: parsed || res.stdout || res.stderr };
+      const out = { ok: res.exitCode === 0, executed: executeYes, devId, title, category, packageType, idempotencyKey, exitCode: res.exitCode, response: parsed || res.stdout || res.stderr };
       if (asJson) {
         console.log(JSON.stringify(out, null, 2));
       } else {
@@ -3971,8 +4278,9 @@ async function main() {
       } else {
         console.log(`一键登录引导 | dryRun=${report.dryRun}`);
         for (const a of report.actions) {
-          const extra = a.account || a.command || a.authCommand || a.installHint || a.portalUrl || "";
+          const extra = a.account || a.command || a.authCommand || a.installHint || a.portalUrl || a.verificationUrl || "";
           console.log(`- ${a.platformId.padEnd(22)} ${a.status.padEnd(20)} ${extra}`);
+          if (a.nextCommand) console.log(`  授权后继续登录：${a.nextCommand}`);
         }
       }
       process.exitCode = report.ok ? 0 : 1;
@@ -4011,7 +4319,7 @@ async function main() {
       } else {
         console.log(`一键补装官方 CLI | executed=${report.executed}`);
         for (const a of report.actions) {
-          console.log(`- ${a.platformId.padEnd(22)} ${a.status.padEnd(24)} ${a.installCmd || ""}`);
+          console.log(`- ${a.platformId.padEnd(22)} ${a.status.padEnd(24)} ${a.syncCmd || a.installCmd || ""}`);
         }
         if (!report.executed) console.log("\n提示：确认后追加 --yes 即可自动执行上述官方安装命令。");
       }
@@ -4059,19 +4367,85 @@ async function main() {
       const targetDir = positionals[0];
       if (!targetDir) throw new Error("缺少参数 <projectDir>。");
       const absProject = path.resolve(targetDir);
-      const { configPath, data: cfg } = loadProjectConfig(absProject, flags.config);
-      const inspection = inspectProject(absProject, cfg);
-      const selected = selectPlatforms(registry, flags);
+      const frozen = Object.hasOwn(flags, "release");
+      if (frozen && Object.hasOwn(flags, "config") &&
+          path.resolve(flags.config) !== path.join(absProject, "publish.config.json"))
+        throw new Error("冻结版本不允许覆盖 --config");
+      let selected = selectPlatforms(registry, flags);
       const outDir = path.resolve(flags.out || path.join(absProject, "dist-publish"));
-      const execute = command === "run" && Boolean(flags.execute);
+      const execute = command === "run" && Boolean(flags.execute) && !(frozen && flags["dry-run"]);
       const confirmSubmit = execute && Boolean(flags["confirm-submit"]);
       const previewConfirmedFlag = Boolean(flags["xhs-preview-confirmed"]);
+      let release, configPath, cfg, inspection, recheck;
+      function inspect() {
+        ({ configPath, data: cfg } = loadProjectConfig(absProject, flags.config));
+        inspection = inspectProject(absProject, cfg);
+      }
+      if (frozen) {
+        if (flags["confirm-submit"] && (!execute || !flags.platforms || flags["dry-run"]))
+          throw new Error("正式提交需要 run --execute --platforms ... --confirm-submit --scope ...");
+        if (Object.hasOwn(flags, "platforms")) {
+          const list = String(flags.platforms).split(",").map(id => id.trim());
+          if (flags.preset || list.some(id => !id) || new Set(list).size !== list.length)
+            fail("BAD_PLATFORM", "冻结版本请指定不重复的平台列表，不能同时使用预设");
+        }
+        const ids = flags.platforms || flags.preset ? selected.map(p => p.id) : undefined;
+        const prepare = () => {
+          inspect();
+          return prepareRelease(absProject, flags.release, ids, cfg, inspection, execute && !confirmSubmit);
+        };
+        release = confirmSubmit ? confirmRelease(prepare, flags.scope ?? flags["confirm-scope"]) : prepare();
+        if (execute && !confirmSubmit) validateDestinations(release.destinations);
+        recheck = () => {
+          if (prepare().scopeDigest !== release.scopeDigest) fail("RELEASE_STALE", "发布期间目标或产物已变化");
+        };
+        selected = release.prepared.map(t => registry.platforms.find(p => p.id === t.platformId));
+        let parent = outDir;
+        while (!fs.existsSync(parent) && path.dirname(parent) !== parent) parent = path.dirname(parent);
+        const rel = path.relative(fs.realpathSync(store()), fs.realpathSync(parent));
+        if (!path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${path.sep}`))
+          throw new Error("输出目录不能位于冻结缓存内");
+      } else inspect();
+      const canvasRelease = !release && command !== "plan" && selected.some(({ id }) => CANVAS_TARGET_IDS.includes(id))
+        ? readCanvasRelease(inspection)
+        : null;
 
       if (command !== "plan") fs.mkdirSync(outDir, { recursive: true });
 
       const results = [];
       for (const platform of selected) {
-        results.push(await executeForPlatform(platform, { inspection, config: cfg, outRoot: outDir, mode: command, execute, confirmSubmit, previewConfirmedFlag }));
+        const context = { inspection, config: cfg, outRoot: outDir, mode: command, execute, confirmSubmit, canvasRelease, previewConfirmedFlag };
+        if (!release) {
+          results.push(await executeForPlatform(platform, context));
+          continue;
+        }
+        const prepared = release.prepared.find(t => t.platformId === platform.id);
+        const base = { name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl,
+          releaseId: release.releaseId, ...prepared };
+        if (!execute || platform.tier !== "A" || prepared.outcome !== "verified") {
+          results.push({ ...base, status: command === "plan" ? "ready" : "packaged" });
+          continue;
+        }
+        if (platform.id === "itch-io" && !confirmSubmit) {
+          results.push({ ...base, status: "ready", nextAction: "需确认后才能更新 itch.io 线上频道。" });
+          continue;
+        }
+        if (results.length) recheck();
+        let finish;
+        try {
+          finish = claimSubmission(release, prepared);
+        } catch (err) {
+          if (err.code !== "ALREADY_SUBMITTED" || selected.length === 1) throw err;
+          results.push({ ...base, status: "blocked", code: err.code, reason: err.message });
+          continue;
+        }
+        let result;
+        try {
+          result = deliveryResult(await executeForPlatform(platform, { ...context, preparedArtifact: prepared.artifact, recheck }));
+        } catch (err) {
+          result = { status: "unknown", code: err.code, reason: err.message, nextAction: "请先核对平台回执。" };
+        }
+        results.push({ ...base, ...result, artifact: prepared.artifact, receipt: finish(result) });
       }
 
       const summary = {
@@ -4081,12 +4455,18 @@ async function main() {
         packaged: results.filter((r) => r.status === "packaged").length,
         manualHandoff: results.filter((r) => r.status === "manual_handoff").length,
         ready: results.filter((r) => r.status === "ready").length,
-        blocked: results.filter((r) => ["needs_cli", "needs_auth", "needs_env", "needs_config", "incompatible"].includes(r.status)).length,
-        failed: results.filter((r) => r.status === "failed").length
+        precheckBlocked: results.filter((r) => r.status === "precheck_blocked").length,
+        blocked: results.filter((r) => ["needs_cli", "needs_auth", "needs_env", "needs_config", "incompatible", "blocked", "precheck_blocked"].includes(r.status)).length,
+        failed: results.filter((r) => ["failed", "rejected", "unknown"].includes(r.status) ||
+          ["AUDIT_FAILED","BIND_REQUIRED","BIND_CONFLICT","BIND_UNCONFIRMED","REVIEW_REQUIRED","RELEASE_STALE"].includes(r.code)).length
       };
 
       const report = {
         ok: summary.failed === 0,
+        ...(release && { releaseId: release.releaseId, jobId: release.jobId, scopeDigest: release.scopeDigest,
+          projectId: release.projectId, releaseDigest: release.releaseDigest, checkPolicy: release.checkPolicy,
+          ...(command === "plan" && { scope: release.scope, expiresAt: release.expiresAt }),
+          sourceTreeSha256: release.sourceTreeSha256, metadata: release.metadata, destinations: release.destinations }),
         mode: command,
         execute,
         confirmSubmit,
@@ -4113,7 +4493,7 @@ async function main() {
 
     throw new Error(`未知命令 "${command}"，请运行 --help 查看用法。`);
   } catch (err) {
-    if (asJson) console.log(JSON.stringify({ ok: false, error: err.message }, null, 2));
+    if (asJson) console.log(JSON.stringify({ ok: false, code: err.code, error: err.message }, null, 2));
     else console.error(`错误: ${err.message}`);
     process.exitCode = 2;
   }

@@ -1,5 +1,5 @@
 {
   "title": "极速点星 Demo",
-  "summary": "15 秒极速点击星星的零依赖 Canvas 2D 示例小游戏，用于体验多平台一键打包与发布台。",
+  "summary": "在倒计时内尽量多地点中星星。可通过 EasyGame Studio 调整每局时长并构建平台适配包。",
   "version": "1.0.0"
 }

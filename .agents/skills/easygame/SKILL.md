@@ -17,6 +17,8 @@ version: 1.3.0
 author: "paipiange2"
 ---
 
+涉及 H5 六端自动适配、AI 修复、冻结版本复验或发布时，先读 [V3.1 预览版操作指南](references/adapt-v3.md)。默认只在本地运行；未获源码传输授权时使用 `--ai off`。区分本地 verified、待官方验证和平台实际上线。
+
 # EasyGame — AI 小游戏多平台一键发布 Skill (`easygame`，原 `ai-minigame-publisher`)
 
 本技能专为“**装完即用、一键发布或按需多选发布**”设计，内置零依赖 Node.js 编排器（仅需 Node 18+），把 **18 个平台**统一收口到一条闭环流水线里，并原生支持 **OpenGame**（`nexu-io/opengame`）模板自动识别：
@@ -42,8 +44,8 @@ node <skill-dir>/scripts/publish.mjs <command> [args...]
 | `studio [--workspace <dir>] [--port 4173] [--no-open]` | **启动本地可视化工作台（`http://127.0.0.1:4173`）**：内置 36 个 OpenGame 精选模板 + 一键动态拉取全部 400+ 目录、零大模型基础改皮与 WebP→PNG 转换、可选配大模型一句话二创、18 平台单选/全选一键上架 |
 | `list [--json]` | 列出全部 18 个平台及 9 组一键发布预设（含 `opengame-combo`、`indie-web`、`all`、`cli-auto`、`cn-h5`、`global`、`traffic-viral`、`monetize-ads`、`story-narrative`） |
 | `doctor [--platforms a,b \| --preset name] [--auth] [--json]` | 体检本机官方 CLI、配套技能及环境变量是否就绪；加 `--auth` 可同时探测各平台真实登录态与资格 |
-| `setup [--platforms a,b \| --preset name] [--yes] [--json]` | **一键自动补装**缺失的官方 CLI（抖音小站、抖音兴趣卡、Bilibili Toy、TapTap CLI、小红书 `redapp` + 配套 Skill）；不带 `--yes` 只打印安装计划，加 `--yes` 自动安装并复检 |
-| `login [--platforms a,b \| --preset name] [--dry-run] [--json]` | **统一登录引导**：跳过已登录平台，按顺序为未登录平台拉起官方授权链接或登录命令 |
+| `setup [--platforms a,b \| --preset name] [--yes] [--json]` | **一键自动补装**缺失的官方 CLI（抖音小站、抖音兴趣卡、Bilibili Toy、TapTap CLI、小红书 `redapp` + 配套 Skill）；不带 `--yes` 只打印安装计划，加 `--yes` 自动安装并复检，并执行 TapTap CLI 的 `taptap-cli update --force` 同步官方 Agent Skills |
+| `login [--platforms a,b \| --preset name] [--dry-run] [--json]` | **统一登录引导**：跳过已登录平台，按顺序为未登录平台拉起官方授权链接或登录命令（TapTap 使用 `auth login --no-wait --json` 返回授权链接与续登命令） |
 | `scan <rootDir> [--depth 2] [--json]` | 递归扫描多项目父目录（如存放多个小游戏的文件夹），自动列出全部可发布子工程及兼容平台数 |
 | `inspect <projectDir> [--json]` | 自动探测游戏工程类型（含 OpenGame `DESIGN.md`/`game.json`/`cover.webp`）、入口文件、包体大小、外链风险和兼容平台 |
 | `plan <projectDir> (--platforms \| --preset) [--out dir] [--json]` | 只读预览发布计划 |
@@ -51,7 +53,7 @@ node <skill-dir>/scripts/publish.mjs <command> [args...]
 | `run <projectDir> (--platforms \| --preset) [--out dir] [--execute] [--confirm-submit] [--xhs-preview-confirmed] [--open] [--json]` | 统一发布入口（默认规划打包；`--execute` 上传草稿/预览与生成小红书真机预览二维码；`--confirm-submit` 正式提审/上线，小红书须真机扫码确认通过后追加 `--xhs-preview-confirmed`），自动写入 `publish-history.json` 台账 |
 | `status <outDirOrProjectDir> [--live] [--json]` | 查看跨平台发布台账与最近一次产物/预览链接；加 `--live` 同步拉取各 CLI 实时登录状态 |
 | `open <outDir>` | 在系统默认浏览器打开 `<outDir>/launchpad.html` 一键发布台 |
-| `create-taptap-draft <projectDir> --dev-id <id> [--yes] [--json]` | 调用实测过的 `taptap-cli game:create --data @file.json` 干跑或正式创建 TapTap 游戏草稿拿到新 `appId` |
+| `create-taptap-draft <projectDir> --dev-id <id> [--idempotency-key <key>] [--yes] [--json]` | 调用 `taptap-cli app create --data @file.json --idempotency-key <key>` 干跑或正式创建 TapTap 游戏草稿拿到新 `appId` |
 | `xhs <audit\|whoami\|login\|config\|list\|status\|edit\|dev\|install-skills> [args...] [--json]` | **小红书小工具 Agent 管理与本地模拟器**：CSP 审计打包、登录、查配置/列表/审核状态与历史、局部编辑基础信息、启动 `redapp dev` 本地模拟器 |
 
 ---
@@ -77,12 +79,13 @@ node <skill-dir>/scripts/publish.mjs doctor --json
 2. 若用户未指定平台，列出与当前工程兼容的平台和推荐预设（详见 [references/platform-matrix.md](./references/platform-matrix.md)），让用户一次勾选确认。
 3. 如果所选平台中存在 `status: "needs_cli"` 且 `autoInstallSupported: true` 的官方 CLI（如 `toy`、`taptap-cli`、`douyin-interact-bridge-cli`、`interest-card-cli`、`redapp`）：
    - 先用 `setup --platforms <ids> --json` 展示将执行的官方安装命令；
-   - 征得用户一句同意后，立刻执行 `setup --platforms <ids> --yes --json` **自动装齐所有官方 CLI**，并提示用户完成对应平台的浏览器/扫码登录授权（如 `toy login`、`taptap-cli auth login`、`douyin-interact-bridge-cli login --json`、`redapp login --agent`）。
+   - 征得用户一句同意后，立刻执行 `setup --platforms <ids> --yes --json` **自动装齐所有官方 CLI**，并提示用户完成对应平台的浏览器/扫码登录授权（如 `toy login`、`taptap-cli auth login --no-wait --json`、`douyin-interact-bridge-cli login --json`、`redapp login --agent`）；TapTap 与小红书的 `setup --yes` 还会同步各自官方 Agent Skills。
 
 ### 第 3 步：特殊平台深度适配委托
 
 - 选了 `douyin-xiaozhan` 且当前工程不是标准抖音产物（`detectedKind !== "douyin-xiaozhan-standard"`）：先按随 CLI 自动安装的 `douyin-interact-bridge-skill` 完成 Feed/详情拆页与双 DPR 无头自检。
 - 选了 `douyin-interest-card` 且工程根没有 `.dycard/project.json`：按随 CLI 自动安装的 `douyin-interest-card-cli` 走沙箱工程创建/拉取与审核流程，不要用普通 H5 ZIP 强塞。
+- 选了 `taptap-maker` / `taptap-play`：先读取 `taptap-cli` 内置的官方 Agent Skills（`taptap-cli skills list` / `taptap-cli skills read <skill>`，或本机已通过 `taptap-cli update --force` 同步的 `~/.agents/skills/taptap-*`）；需要改资料、上传素材、补资质等复杂操作时按官方 `taptap-app-edit`、`taptap-materials`、`taptap-qualification` 等技能执行。上传与提审统一使用 canonical 命令：`upload-h5-package` / `upload-mini-app-package`（仅产物）→ `package-management +create-mini-app-version` → `app prepare-review-snapshot` → `app precheck-review`（有 blockers 不提交）→ `app submit-review`。
 - 选了 `xiaohongshu-widget`：编排器会自动按 `minitool-zip-builder` 规范将 `index.html` 中的内联经典 `<script>` 外置为独立 `.js` 以满足容器 CSP、扫描受限 Web API 与小红书 SDK 调用（赞赏/AI 对话/排行榜）；正式送审前须核对 14 字内 `appName`/`slogan`、1:1 图标（≤5 MiB）、3:4 封面（≤10 MiB）与单选类目，且**必须先扫码真机预览通过**才能执行 `submit`。
 
 ### 第 4 步：执行一键打包、CLI 预览上传，以及单次总确认后正式提审

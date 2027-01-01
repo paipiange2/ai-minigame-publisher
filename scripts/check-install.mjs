@@ -25,7 +25,8 @@ fs.cpSync(path.join(root, skill), path.join(cwd, skill), { recursive: true });
 run(process.execPath, [`${skill}/scripts/package-skill.mjs`]);
 const zip = "dist/easygame-skill.zip";
 if (process.platform === "win32") {
-  run("tar.exe", ["-xf", zip]);
+  const sysTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  run(fs.existsSync(sysTar) ? sysTar : "tar.exe", ["-xf", zip]);
   run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
     "-File", "easygame/scripts/install-global.ps1"]);
 } else {

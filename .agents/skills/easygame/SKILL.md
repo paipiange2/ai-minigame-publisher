@@ -50,6 +50,7 @@ node <skill-dir>/scripts/publish.mjs <command> [args...]
 | `preflight <projectDir> [--platforms a,b] [--auth] [--json]` | 检查平台兼容性、素材、工具与配置，给出推荐和修复建议 |
 | `promo <projectDir> [--parts check,copy,art,video] [--languages zh-CN,en,ja,ko,es,fr] [--seconds 6] [--json]` | 生成独立的文案、图片和录屏包；可选 `--ai copy` 或 `--ai both --image-model 模型名` |
 | `doctor [--platforms a,b \| --preset name] [--auth] [--environment] [--json]` | 体检本机官方 CLI、配套技能及环境变量是否就绪；加 `--auth` 可探测登录态，`--environment` 检查 Node、可选解析依赖并实际启动 Chromium |
+| `doctor --project <projectDir> [--platforms a,b \| --preset name] [--json]` | 纯本地只读项目代码适配体检（零写盘、不依赖 CLI/登录）：在开发期诊断入口、缺失/根绝对路径资源、外链、体积及 18 平台 P0 兼容性风险并给出文件行号与修复建议 |
 | `setup [--platforms a,b \| --preset name] [--yes] [--json]` | **一键自动补装**缺失的官方 CLI（抖音小站、抖音兴趣卡、Bilibili Toy、TapTap CLI、小红书 `redapp` + 配套 Skill）；不带 `--yes` 只打印安装计划，加 `--yes` 自动安装并复检，并执行 TapTap CLI 的 `taptap-cli update --force` 同步官方 Agent Skills |
 | `login [--platforms a,b \| --preset name] [--dry-run] [--json]` | **统一登录引导**：跳过已登录平台，按顺序为未登录平台拉起官方授权链接或登录命令（TapTap 使用 `auth login --no-wait --json` 返回授权链接与续登命令） |
 | `scan <rootDir> [--depth 2] [--json]` | 递归扫描多项目父目录（如存放多个小游戏的文件夹），自动列出全部可发布子工程及兼容平台数 |

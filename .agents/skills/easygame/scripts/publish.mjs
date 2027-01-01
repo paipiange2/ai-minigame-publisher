@@ -49,7 +49,7 @@ const DEFAULT_EXCLUDES = new Set([
 // Pure helpers: Registry, CLI arg parsing, CRC32 & standard PKZIP writer
 // ============================================================================
 
-function loadRegistry() {
+export function loadRegistry() {
   const raw = fs.readFileSync(REGISTRY_PATH, "utf8").replace(/^\uFEFF/, "");
   return JSON.parse(raw);
 }
@@ -125,7 +125,7 @@ function shouldExclude(name, extraExcludes) {
   return false;
 }
 
-function collectFiles(rootDir, { extraExcludes = new Set(), skipAbsDir = null } = {}) {
+export function collectFiles(rootDir, { extraExcludes = new Set(), skipAbsDir = null } = {}) {
   const files = [];
   const normSkip = skipAbsDir ? path.resolve(skipAbsDir).toLowerCase() : null;
 
@@ -4269,6 +4269,7 @@ async function main() {
         "  node publish.mjs studio [--workspace <dir>] [--port 4173] [--no-open]",
         "  node publish.mjs list [--json]",
         "  node publish.mjs doctor [--platforms a,b | --preset name] [--auth] [--environment] [--json]",
+        "  node publish.mjs doctor --project <projectDir> [--platforms a,b | --preset name] [--config file] [--json]",
         "  node publish.mjs setup  [--platforms a,b | --preset name] [--yes] [--json]",
         "  node publish.mjs login  [--platforms a,b | --preset name] [--dry-run] [--json]",
         "  node publish.mjs scan <rootDir> [--depth 2] [--json]",
@@ -4397,7 +4398,31 @@ async function main() {
     }
 
     if (command === "doctor") {
+      const hasProjectFlag = Object.hasOwn(flags, "project");
+      if (hasProjectFlag && (typeof flags.project !== "string" || !flags.project.trim())) {
+        throw new Error("--project 需要指定游戏工程目录路径。");
+      }
+      if (hasProjectFlag && positionals[0] && path.resolve(flags.project) !== path.resolve(positionals[0])) {
+        throw new Error("请勿同时指定不同的 --project 与位置参数目录。");
+      }
+      const projectTarget = hasProjectFlag ? flags.project : (positionals[0] || null);
       const selected = selectPlatforms(registry, flags);
+      if (projectTarget) {
+        if (flags.auth || flags.environment) {
+          throw new Error("doctor --project 为纯本地只读工程代码体检，不支持与 --auth 或 --environment 同时使用；检查本机环境或登录态请运行 `doctor --environment` / `doctor --auth`。");
+        }
+        const { diagnoseProject, formatProjectDoctorReport } = await import("./project-doctor.mjs");
+        const report = diagnoseProject({
+          projectDir: projectTarget,
+          platforms: selected,
+          configPath: flags.config || null,
+          registry
+        });
+        report.version = VERSION;
+        asJson ? console.log(JSON.stringify(report, null, 2)) : console.log(formatProjectDoctorReport(report));
+        process.exitCode = 0;
+        return;
+      }
       const report = runDoctor(registry, selected, { checkAuth: Boolean(flags.auth) });
       report.version = VERSION;
       if (flags.environment) report.environment = await environmentChecks();

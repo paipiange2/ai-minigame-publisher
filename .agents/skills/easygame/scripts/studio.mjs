@@ -13,8 +13,16 @@ import path from "node:path";
 import os from "node:os";
 import http from "node:http";
 import https from "node:https";
-import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { inspectProject, loadProjectConfig } from "./publish.mjs";
+import { createAdaptApi } from "./adapt/studio-api.mjs";
+import { prepareRelease } from "./adapt/release.mjs";
+import { validateDestinations } from "./adapt/delivery.mjs";
+import { ids as adaptTargets } from "./adapt/plan.mjs";
+import { CANVAS_TARGET_IDS, readCanvasRelease, readCanvasRules, updateCanvasRules } from "./canvas-targets.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,6 +31,7 @@ const PUBLISH_MJS = path.join(__dirname, "publish.mjs");
 const FEATURED_PATH = path.join(SKILL_ROOT, "resources", "opengame-featured.json");
 const PLATFORMS_PATH = path.join(SKILL_ROOT, "resources", "platforms.json");
 const STUDIO_UI_PATH = path.join(SKILL_ROOT, "resources", "studio-ui.html");
+const SUBMISSION_TTL_MS = 5 * 60 * 1000;
 
 const USER_DATA_DIR = path.join(os.homedir(), ".easygame");
 const LEGACY_USER_DATA_DIR = path.join(os.homedir(), ".ai-minigame-publisher");
@@ -290,6 +299,18 @@ function runPublishCli(args, { timeoutMs = 180000, credPath = CREDENTIALS_PATH }
     stderr: (res.stderr || "").trim(),
     json
   };
+}
+
+function deliverFrozen(args,credentialsPath) {
+  return new Promise(resolve=>{
+    execFile(process.execPath,[PUBLISH_MJS,...args],{
+      env:buildSubprocessEnv(credentialsPath), windowsHide:true,timeout:900000,maxBuffer:8*1024*1024
+    },(error,stdout)=>{
+      let json;
+      try { json=JSON.parse(stdout); } catch { /* Unknown delivery, do not resubmit. */ }
+      resolve({exitCode:error?.code??0,json});
+    });
+  });
 }
 
 function extractFirstUrl(text) {
@@ -687,18 +708,29 @@ function resolveProjectByName(workspaceDir, nameRaw) {
     throw new Error("无效的项目路径名称。");
   }
   const full = path.resolve(root, ...parts);
-  if (!full.startsWith(root + path.sep) && full !== root) {
+  if (!isWithinDirectory(root, full)) {
     throw new Error("拒绝访问工作区之外的目录。");
   }
   if (!fs.existsSync(full) || !fs.statSync(full).isDirectory()) {
     throw new Error(`项目目录不存在：${name}`);
   }
+  if (!isWithinDirectory(fs.realpathSync(root), fs.realpathSync(full))) {
+    throw new Error("拒绝访问工作区之外的目录。");
+  }
   return full;
 }
 
+const CUSTOMIZED_CONFIG_FIELDS = ["title", "summary", "version", "studioAccentColor", "studioBannerText"];
+const CONFIG_BACKUP_FILE = "publish-fields.json";
+
 function backupOriginalFiles(projectDir) {
   const backupDir = path.join(projectDir, ".studio-backup");
-  fs.mkdirSync(backupDir, { recursive: true });
+  if (!fs.existsSync(backupDir)) {
+    const { data } = loadProjectConfig(projectDir);
+    const fields = Object.fromEntries(CUSTOMIZED_CONFIG_FIELDS.filter((key) => Object.hasOwn(data, key)).map((key) => [key, data[key]]));
+    fs.mkdirSync(backupDir, { recursive: true });
+    fs.writeFileSync(path.join(backupDir, CONFIG_BACKUP_FILE), JSON.stringify(fields, null, 2), { encoding: "utf8", flag: "wx" });
+  }
   for (const rel of ["index.html", "game.json"]) {
     const src = path.join(projectDir, rel);
     const dst = path.join(backupDir, rel);
@@ -744,6 +776,15 @@ function injectStudioOverlayIntoHtml(html, { title, accentColor, bannerText }) {
 function customizeProject(projectDir, payload, credPath = CREDENTIALS_PATH) {
   const cfgPath = path.join(projectDir, "publish.config.json");
   const prevCfg = readJsonClean(cfgPath, {}) || {};
+  const indexPath = path.join(projectDir, "index.html");
+  const indexFile = resolveServedFile(projectDir, "index.html");
+  let html = indexFile ? fs.readFileSync(indexFile, "utf8") : null;
+  let canvasRules;
+  if (Object.hasOwn(payload, "roundSeconds")) {
+    if (html === null || prevCfg.entryDir) throw new Error("仅支持修改独立 Canvas 源码页的玩法。");
+    html = updateCanvasRules(html, payload.roundSeconds);
+    canvasRules = readCanvasRules(html);
+  }
   const nextCfg = {
     ...prevCfg,
     title: typeof payload.title === "string" && payload.title.trim() ? payload.title.trim() : prevCfg.title,
@@ -756,8 +797,8 @@ function customizeProject(projectDir, payload, credPath = CREDENTIALS_PATH) {
   if (typeof payload.accentColor === "string") nextCfg.studioAccentColor = payload.accentColor.trim();
   if (typeof payload.bannerText === "string") nextCfg.studioBannerText = payload.bannerText.trim();
 
-  fs.writeFileSync(cfgPath, JSON.stringify(nextCfg, null, 2), "utf8");
   backupOriginalFiles(projectDir);
+  fs.writeFileSync(cfgPath, JSON.stringify(nextCfg, null, 2), "utf8");
 
   const gameJsonPath = path.join(projectDir, "game.json");
   if (fs.existsSync(gameJsonPath)) {
@@ -769,9 +810,7 @@ function customizeProject(projectDir, payload, credPath = CREDENTIALS_PATH) {
     }
   }
 
-  const indexPath = path.join(projectDir, "index.html");
-  if (fs.existsSync(indexPath)) {
-    const html = fs.readFileSync(indexPath, "utf8");
+  if (html !== null) {
     const updated = injectStudioOverlayIntoHtml(html, {
       title: nextCfg.title,
       accentColor: nextCfg.studioAccentColor,
@@ -781,13 +820,12 @@ function customizeProject(projectDir, payload, credPath = CREDENTIALS_PATH) {
   }
 
   const insp = runPublishCli(["inspect", projectDir, "--json"], { credPath });
-  return { ok: true, config: nextCfg, hasBackup: fs.existsSync(path.join(projectDir, ".studio-backup")), inspection: insp.json || null };
+  return { ok: true, config: nextCfg, canvasRules, hasBackup: fs.existsSync(path.join(projectDir, ".studio-backup")), inspection: insp.json || null };
 }
 
-function applyVaultDefaultsToProjectConfig(projectDir, credPath = CREDENTIALS_PATH) {
+function projectConfigWithVaultDefaults(projectDir, credPath = CREDENTIALS_PATH) {
   const creds = loadPlatformCredentials(credPath);
-  const cfgPath = path.join(projectDir, "publish.config.json");
-  const cfg = readJsonClean(cfgPath, {}) || {};
+  const { data: cfg } = loadProjectConfig(projectDir);
   const plats = { ...(cfg.platforms || {}) };
   let changed = false;
 
@@ -812,9 +850,7 @@ function applyVaultDefaultsToProjectConfig(projectDir, credPath = CREDENTIALS_PA
     };
     changed = true;
   }
-  if (changed) {
-    fs.writeFileSync(cfgPath, JSON.stringify({ ...cfg, platforms: plats }, null, 2), "utf8");
-  }
+  return { changed, config: changed ? { ...cfg, platforms: plats } : cfg };
 }
 
 function saveCoverFromDataUrl(projectDir, dataUrl, credPath = CREDENTIALS_PATH) {
@@ -838,6 +874,8 @@ function saveCoverFromDataUrl(projectDir, dataUrl, credPath = CREDENTIALS_PATH) 
 function restoreProjectBackup(projectDir, credPath = CREDENTIALS_PATH) {
   const backupDir = path.join(projectDir, ".studio-backup");
   if (!fs.existsSync(backupDir)) throw new Error("当前项目尚未生成备份，无需还原。");
+  const snapshot = readJsonClean(path.join(backupDir, CONFIG_BACKUP_FILE));
+  const { data: config } = snapshot ? loadProjectConfig(projectDir) : { data: null };
   const restoredFiles = [];
   for (const rel of ["index.html", "game.json"]) {
     const src = path.join(backupDir, rel);
@@ -846,8 +884,16 @@ function restoreProjectBackup(projectDir, credPath = CREDENTIALS_PATH) {
       restoredFiles.push(rel);
     }
   }
+  if (snapshot) {
+    for (const key of CUSTOMIZED_CONFIG_FIELDS) {
+      if (Object.hasOwn(snapshot, key)) config[key] = snapshot[key];
+      else delete config[key];
+    }
+    fs.writeFileSync(path.join(projectDir, "publish.config.json"), JSON.stringify(config, null, 2), "utf8");
+    restoredFiles.push("publish.config.json");
+  }
   const insp = runPublishCli(["inspect", projectDir, "--json"], { credPath });
-  return { ok: true, restoredFiles, inspection: insp.json || null };
+  return { ok: true, restoredFiles, restoredPublishFields: Boolean(snapshot), inspection: insp.json || null };
 }
 
 function buildModelsUrl(baseUrl) {
@@ -1068,9 +1114,61 @@ function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
-function isLocalHostHeader(hostHeader) {
-  const h = String(hostHeader || "").toLowerCase();
-  return h.startsWith("127.0.0.1") || h.startsWith("localhost") || h.startsWith("[::1]");
+function localOrigins(port) {
+  return ["127.0.0.1", "localhost"].map((host) => `http://${host}:${port}`);
+}
+
+function isWithinDirectory(root, target) {
+  const rel = path.relative(root, target);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function resolveServedFile(root, file) {
+  const target = path.resolve(root, file);
+  if (!isWithinDirectory(root, target) || !fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return null;
+  const real = fs.realpathSync(target);
+  return isWithinDirectory(fs.realpathSync(root), real) ? real : null;
+}
+
+function serveFile(res, file, headers = {}) {
+  res.writeHead(200, {
+    "Content-Type": MIME_TYPES[path.extname(file).toLowerCase()] || "application/octet-stream",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    ...headers
+  });
+  pipeline(fs.createReadStream(file), res, () => {});
+}
+
+function encodeProjectName(name) {
+  return encodeURIComponent(name && name !== "." ? name : "__root__");
+}
+
+function publishPlatforms(raw) {
+  const registry = readJsonClean(PLATFORMS_PATH, { platforms: [] });
+  const selected = new Set(Array.isArray(raw) ? raw : []);
+  const platforms = registry.platforms.filter((platform) => selected.has(platform.id));
+  if (!platforms.length || platforms.length !== selected.size) {
+    throw new Error("请勾选至少 1 个有效的目标平台。");
+  }
+  return platforms;
+}
+
+function submissionDetails(projectDir, platforms, config) {
+  const inspection = inspectProject(projectDir, config);
+  const sourceSha256 = platforms.some(({ id }) => CANVAS_TARGET_IDS.includes(id))
+    ? readCanvasRelease(inspection)?.sourceSha256
+    : undefined;
+  const details = {
+    title: config.title || inspection.inferredTitle || path.basename(projectDir),
+    summary: config.summary || inspection.inferredSummary || "",
+    version: config.version || "1.0.0",
+    cover: config.cover || inspection.coverCandidate || "",
+    platforms: platforms.map(({ id, name }) => ({ id, name }))
+  };
+  // Bind both the displayed metadata and the effective platform settings to the confirmation.
+  const scope = createHash("sha256").update(JSON.stringify([fs.realpathSync(projectDir), details, config, sourceSha256])).digest("hex");
+  return { details, scope };
 }
 
 function openUrlInBrowser(url) {
@@ -1086,61 +1184,112 @@ function openUrlInBrowser(url) {
 export function createStudioServer({
   workspaceDir = process.cwd(),
   settingsPath = SETTINGS_PATH,
-  credentialsPath = CREDENTIALS_PATH
+  credentialsPath = CREDENTIALS_PATH,
+  adaptV3 = true
 } = {}) {
   let absWorkspace = path.resolve(workspaceDir);
+  function workspaceApi(root) {
+    return createAdaptApi({ project: name => resolveProjectByName(root, name),
+      modelSettings:()=>({...loadLlmSettings(settingsPath),format:process.env.EASYGAME_AI_FORMAT}),
+      previewOrigin, readRequestBody, sendJson, resolveServedFile });
+  }
+  let adapt = workspaceApi(absWorkspace);
+  const pendingSubmissions = new Map();
+  let previewOriginPromise;
+
+  // Project-controlled files are served by a separate loopback server with no Studio API routes.
+  const previewServer = http.createServer((req, res) => {
+    try {
+      const previewPort = previewServer.address()?.port;
+      if (req.headers.host !== `127.0.0.1:${previewPort}`) return sendJson(res, 403, { ok: false });
+      if (req.method !== "GET") return sendJson(res, 405, { ok: false });
+      const pathname = new URL(req.url || "/", `http://${req.headers.host}`).pathname;
+      const release = adaptV3 && pathname.match(/^\/releases\/([^/]+)\/([^/]+)\/(.*)$/);
+      if (release) {
+        const file = adapt.preview(release[1], release[2], decodeURIComponent(release[3] || "index.html"));
+        if (!file) return sendJson(res, 404, { ok: false });
+        return serveFile(res, file, {
+          "Content-Security-Policy": `sandbox allow-scripts allow-same-origin allow-pointer-lock; frame-ancestors ${localOrigins(server.address()?.port).join(" ")}`
+        });
+      }
+      const match = pathname.match(/^\/(preview|launchpad)\/([^/]+)(?:\/(.*))?$/);
+      if (!match) return sendJson(res, 404, { ok: false });
+      const [, route, encodedName, suffix] = match;
+      const projectDir = resolveProjectByName(absWorkspace, decodeURIComponent(encodedName));
+      if (route === "launchpad") {
+        const file = !suffix && resolveServedFile(projectDir, "dist-publish/launchpad.html");
+        if (!file) return sendJson(res, 404, { ok: false });
+        return serveFile(res, file, { "Content-Security-Policy": "frame-ancestors 'none'" });
+      }
+
+      const { data: cfg } = loadProjectConfig(projectDir);
+      const effectiveRoot = path.resolve(projectDir, cfg.entryDir || ".");
+      if (!isWithinDirectory(fs.realpathSync(projectDir), fs.realpathSync(effectiveRoot))) {
+        return sendJson(res, 403, { ok: false });
+      }
+      const relFile = decodeURIComponent(suffix || "index.html");
+      if (relFile.split(/[\\/]/).some((part) => part.startsWith(".") || part.toLowerCase() === "publish.config.json")) {
+        return sendJson(res, 404, { ok: false });
+      }
+      const file = resolveServedFile(effectiveRoot, relFile);
+      if (!file || path.basename(file).toLowerCase() === "publish.config.json") return sendJson(res, 404, { ok: false });
+      return serveFile(res, file, {
+        "Content-Security-Policy": `sandbox allow-scripts allow-same-origin allow-pointer-lock; frame-ancestors ${localOrigins(server.address()?.port).join(" ")}`
+      });
+    } catch (err) {
+      return sendJson(res, err.code === "ENOENT" ? 404 : 400, { ok: false });
+    }
+  });
+
+  function previewOrigin() {
+    if (!previewOriginPromise) {
+      previewOriginPromise = new Promise((resolve, reject) => {
+        previewServer.once("error", reject);
+        previewServer.listen(0, "127.0.0.1", () => {
+          previewServer.removeListener("error", reject);
+          resolve(`http://127.0.0.1:${previewServer.address().port}`);
+        });
+      });
+    }
+    return previewOriginPromise;
+  }
 
   const server = http.createServer(async (req, res) => {
     try {
-      const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
-      const pathname = decodeURIComponent(reqUrl.pathname);
-
-      if (req.method === "POST" && !isLocalHostHeader(req.headers.host)) {
+      const studioOrigin = `http://${req.headers.host}`;
+      if (!localOrigins(server.address()?.port).includes(studioOrigin)) {
         return sendJson(res, 403, { ok: false, error: "Forbidden host" });
+      }
+      const reqUrl = new URL(req.url || "/", studioOrigin);
+      const pathname = reqUrl.pathname;
+
+      if (pathname.startsWith("/api/")) {
+        const { origin, "sec-fetch-site": fetchSite } = req.headers;
+        if ((origin && origin !== studioOrigin) || (fetchSite && !["none", "same-origin"].includes(fetchSite))) {
+          return sendJson(res, 403, { ok: false, error: "Forbidden origin" });
+        }
+        if (req.method === "POST" && req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+          return sendJson(res, 415, { ok: false, error: "Expected application/json" });
+        }
       }
 
       if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
         const html = fs.readFileSync(STUDIO_UI_PATH, "utf8");
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Content-Security-Policy": "frame-ancestors 'none'"
+        });
         return res.end(html);
       }
 
-      if (req.method === "GET" && pathname.startsWith("/launchpad/")) {
-        const projName = pathname.slice("/launchpad/".length).replace(/\/+$/, "");
-        const projDir = resolveProjectByName(absWorkspace, projName);
-        const lpPath = path.join(projDir, "dist-publish", "launchpad.html");
-        if (!fs.existsSync(lpPath)) {
-          res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-          return res.end("Launchpad not generated yet.");
-        }
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-        return res.end(fs.readFileSync(lpPath));
-      }
+      if (adaptV3 && pathname.startsWith("/api/adapt/")) return await adapt.handle(req, res, reqUrl);
 
-      if (req.method === "GET" && pathname.startsWith("/preview/")) {
-        const rest = pathname.slice("/preview/".length);
-        const slashIdx = rest.indexOf("/");
-        const projName = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
-        const relFile = slashIdx === -1 || rest.slice(slashIdx + 1) === "" ? "index.html" : rest.slice(slashIdx + 1);
-        const projDir = resolveProjectByName(absWorkspace, projName);
-        const target = path.resolve(projDir, relFile);
-        if (!target.startsWith(projDir + path.sep) && target !== projDir) {
-          res.writeHead(403); return res.end("Forbidden");
-        }
-        let finalFile = target;
-        if (fs.existsSync(finalFile) && fs.statSync(finalFile).isDirectory()) {
-          finalFile = path.join(finalFile, "index.html");
-        }
-        if (!fs.existsSync(finalFile)) {
-          res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-          return res.end("Not Found");
-        }
-        const ext = path.extname(finalFile).toLowerCase();
-        res.writeHead(200, {
-          "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-          "Cache-Control": "no-store"
-        });
-        return fs.createReadStream(finalFile).pipe(res);
+      if (req.method === "GET" && pathname === "/api/project/cover-webp") {
+        const projectDir = resolveProjectByName(absWorkspace, reqUrl.searchParams.get("name"));
+        const file = resolveServedFile(projectDir, "cover.webp");
+        if (!file) return sendJson(res, 404, { ok: false });
+        return serveFile(res, file, { "Content-Type": "image/webp" });
       }
 
       if (req.method === "GET" && pathname === "/api/state") {
@@ -1153,6 +1302,7 @@ export function createStudioServer({
           skillName: "easygame",
           legacySkillName: "ai-minigame-publisher",
           workspaceDir: absWorkspace,
+          adaptTargets: adaptV3 ? adaptTargets : [],
           featured,
           catalogCacheCount: cached?.count || 0,
           platforms: registry.platforms || [],
@@ -1169,7 +1319,9 @@ export function createStudioServer({
         if (!nextDir || !fs.existsSync(nextDir) || !fs.statSync(nextDir).isDirectory()) {
           throw new Error(`目录不存在或不是有效文件夹：${body.folderPath || "(空)"}`);
         }
+        if (absWorkspace !== nextDir) adapt = workspaceApi(nextDir);
         absWorkspace = nextDir;
+        pendingSubmissions.clear();
         return sendJson(res, 200, {
           ok: true,
           workspaceDir: absWorkspace,
@@ -1194,18 +1346,26 @@ export function createStudioServer({
       if (req.method === "GET" && pathname === "/api/project/inspect") {
         const name = reqUrl.searchParams.get("name") || "";
         const projDir = resolveProjectByName(absWorkspace, name);
-        const insp = runPublishCli(["inspect", projDir, "--json"], { credPath: credentialsPath });
-        const cfg = readJsonClean(path.join(projDir, "publish.config.json"), {}) || {};
+        const { configPath, data: cfg } = loadProjectConfig(projDir);
+        const inspection = { configPath, ...inspectProject(projDir, cfg) };
+        const entryPath = inspection.webRoot && inspection.entryFile;
+        const previewUrl = entryPath && resolveServedFile(projDir, path.join(path.relative(projDir, inspection.effectiveRoot), entryPath))
+          ? `${await previewOrigin()}/preview/${encodeProjectName(name)}/${entryPath.split("/").map(encodeURIComponent).join("/")}`
+          : null;
+        const canvasRules = previewUrl ? readCanvasRelease(inspection)?.rules || null : null;
         return sendJson(res, 200, {
           ok: true,
           projectName: name,
           projectDir: projDir,
-          inspection: insp.json || null,
+          inspection,
           config: cfg,
+          canvasRules,
+          canvasTargets: canvasRules ? CANVAS_TARGET_IDS : [],
           hasBackup: fs.existsSync(path.join(projDir, ".studio-backup")),
           hasCoverPng: fs.existsSync(path.join(projDir, "cover.png")) || fs.existsSync(path.join(projDir, "cover.jpg")),
           hasCoverWebp: fs.existsSync(path.join(projDir, "cover.webp")),
-          previewUrl: `/preview/${encodeURIComponent(name)}/`
+          previewUrl,
+          coverWebpUrl: `/api/project/cover-webp?name=${encodeProjectName(name)}`
         });
       }
 
@@ -1298,30 +1458,86 @@ export function createStudioServer({
         return sendJson(res, 200, { ok: resLogin.exitCode === 0, result: resLogin.json, stderr: resLogin.stderr });
       }
 
-      if (req.method === "POST" && pathname === "/api/publish") {
+      if (req.method === "POST" && ["/api/publish", "/api/publish/prepare"].includes(pathname)) {
         const body = JSON.parse((await readRequestBody(req)) || "{}");
+        const launchpadOrigin = pathname === "/api/publish" ? await previewOrigin() : null;
         const projDir = resolveProjectByName(absWorkspace, body.projectName);
-        const platforms = Array.isArray(body.platforms) ? body.platforms.filter(Boolean) : [];
-        if (platforms.length === 0) {
-          return sendJson(res, 400, { ok: false, error: "请至少勾选 1 个目标平台。" });
+        const platforms = publishPlatforms(body.platforms);
+        if ("releaseId" in body) {
+          const {releaseId}=body;
+          if(!adaptV3 || typeof releaseId!=="string" || platforms.length!==body.platforms.length)
+            return sendJson(res,400,{ok:false,error:"无效的冻结版本或平台"});
+          const ids=platforms.map(p=>p.id);
+          const pending=pendingSubmissions.get(body.confirmationToken);
+          if (pathname==="/api/publish") pendingSubmissions.delete(body.confirmationToken);
+          try {
+            const rel=adapt.release(releaseId);
+            if (ids.some(id=>!rel.targets.some(t=>t.platformId===id && t.outcome==="verified")))
+              return sendJson(res,409,{ok:false,error:"只能提交当前版本中已验证的平台"});
+            const cfg=loadProjectConfig(projDir).data;
+            const frozen=prepareRelease(projDir,releaseId,ids,cfg,inspectProject(projDir,cfg));
+            validateDestinations(frozen.destinations);
+            if (pathname==="/api/publish/prepare") {
+              const confirmationToken=randomUUID();
+              if (pendingSubmissions.size>=64) pendingSubmissions.delete(pendingSubmissions.keys().next().value);
+              pendingSubmissions.set(confirmationToken,{releaseId,studioOrigin,scope:frozen.scope,
+                scopeDigest:frozen.scopeDigest,expiresAt:frozen.expiresAt});
+              const details={...frozen.metadata,releaseId,destinations:frozen.destinations,
+                platforms:platforms.map(({id,name})=>{
+                  const t=rel.targets.find(item=>item.platformId===id);
+                  return {id,name,sha256:t.kind==="directory"?t.payloadTreeSha256:t.archiveSha256,kind:t.kind};
+                })};
+              return sendJson(res,200,{ok:true,confirmationToken,details,expiresAt:frozen.expiresAt});
+            }
+            if(body.action!=="submit" || !pending || pending.releaseId!==releaseId || pending.studioOrigin!==studioOrigin ||
+                pending.expiresAt<=Date.now() || pending.scopeDigest!==frozen.scopeDigest)
+              return sendJson(res,409,{ok:false,error:"适配版本确认已失效，请重新核对"});
+            const result=await deliverFrozen(["run",projDir,"--release",releaseId,"--platforms",ids.join(","),
+              "--execute","--confirm-submit","--scope",pending.scope,"--json"],credentialsPath);
+            return sendJson(res,200,{ok:result.exitCode===0 && !!result.json?.ok,report:result.json,
+              error:result.json?.error||(!result.json?"未取得明确回执，请先核对平台状态。":undefined),
+              launchpadUrl:`${launchpadOrigin}/launchpad/${encodeProjectName(body.projectName)}`});
+          } catch(err) { return sendJson(res,409,{ok:false,code:err.code,error:err.message}); }
         }
-        applyVaultDefaultsToProjectConfig(projDir, credentialsPath);
-        const action = String(body.action || "pack");
-        const outDir = path.join(projDir, "dist-publish");
-        let args;
+        const { config, changed } = projectConfigWithVaultDefaults(projDir, credentialsPath);
+        if (pathname === "/api/publish/prepare") {
+          const { details, scope } = submissionDetails(projDir, platforms, config);
+          const now = Date.now();
+          for (const [token, pending] of pendingSubmissions) {
+            if (pending.expiresAt <= now) pendingSubmissions.delete(token);
+          }
+          if (pendingSubmissions.size >= 64) pendingSubmissions.delete(pendingSubmissions.keys().next().value);
+          const confirmationToken = randomUUID();
+          pendingSubmissions.set(confirmationToken, { scope, studioOrigin, expiresAt: now + SUBMISSION_TTL_MS });
+          return sendJson(res, 200, { ok: true, confirmationToken, details });
+        }
+        const action = body.action ?? "pack";
+        if (!["pack", "preview", "submit"].includes(action)) {
+          return sendJson(res, 400, { ok: false, error: "无效的发布操作。" });
+        }
         if (action === "submit") {
-          args = ["run", projDir, "--platforms", platforms.join(","), "--out", outDir, "--execute", "--confirm-submit", "--json"];
-        } else if (action === "preview") {
-          args = ["run", projDir, "--platforms", platforms.join(","), "--out", outDir, "--execute", "--json"];
-        } else {
-          args = ["pack", projDir, "--platforms", platforms.join(","), "--out", outDir, "--json"];
+          const pending = pendingSubmissions.get(body.confirmationToken);
+          pendingSubmissions.delete(body.confirmationToken);
+          if (!pending || pending.studioOrigin !== studioOrigin || pending.expiresAt <= Date.now() ||
+              pending.scope !== submissionDetails(projDir, platforms, config).scope) {
+            return sendJson(res, 409, { ok: false, error: "正式发布确认已失效。请核对项目和目标平台后重新确认。" });
+          }
         }
+        if (changed) {
+          fs.writeFileSync(path.join(projDir, "publish.config.json"), JSON.stringify(config, null, 2), "utf8");
+        }
+        const outDir = path.join(projDir, "dist-publish");
+        const launchpadUrl = `${launchpadOrigin}/launchpad/${encodeProjectName(body.projectName)}`;
+        const args = [action === "pack" ? "pack" : "run", projDir, "--platforms", platforms.map(({ id }) => id).join(","), "--out", outDir, "--json"];
+        if (action !== "pack") args.push("--execute");
+        if (action === "submit") args.push("--confirm-submit");
         const resPub = runPublishCli(args, { timeoutMs: 300000, credPath: credentialsPath });
         return sendJson(res, 200, {
           ok: resPub.exitCode === 0,
           exitCode: resPub.exitCode,
           report: resPub.json,
-          launchpadUrl: `/launchpad/${encodeURIComponent(body.projectName)}`,
+          error: resPub.json?.error || (resPub.exitCode === 0 ? undefined : "部分平台构建或发布失败，请查看各平台结果。"),
+          launchpadUrl,
           stderr: resPub.stderr
         });
       }
@@ -1332,13 +1548,19 @@ export function createStudioServer({
     }
   });
 
+  server.on("close", () => {
+    if (previewServer.listening) {
+      previewServer.close();
+      previewServer.closeAllConnections?.();
+    }
+  });
   return server;
 }
 
-export async function startStudioServer({ port = 4173, workspaceDir = process.cwd(), openBrowser = true } = {}) {
-  const server = createStudioServer({ workspaceDir });
+export async function startStudioServer({ port = 4173, workspaceDir = process.cwd(), openBrowser = true, adaptV3 = true } = {}) {
+  const server = createStudioServer({ workspaceDir, adaptV3 });
   const chosenPort = await new Promise((resolve, reject) => {
-    let attempt = Number(port) || 4173;
+    let attempt = port === 0 ? 0 : Number(port) || 4173;
     const tryListen = () => {
       server.once("error", (err) => {
         if (err.code === "EADDRINUSE" && attempt < 4200) {
@@ -1358,7 +1580,7 @@ export async function startStudioServer({ port = 4173, workspaceDir = process.cw
 
   const migrated = migrateLegacyUserData();
   const url = `http://127.0.0.1:${chosenPort}`;
-  console.log(`\n🚀 拍片哥EasyGame — AI 小游戏可视化发布工作台 v2.2 已启动：${url}`);
+  console.log(`\n🚀 拍片哥EasyGame — AI 小游戏可视化发布工作台 ${adaptV3 ? "V3.1 预览版" : "v2.2"} 已启动：${url}`);
   console.log(`📁 当前工作区：${path.resolve(workspaceDir)}`);
   if (migrated.length > 0) {
     console.log(`♻️ 已自动继承旧版 ~/.ai-minigame-publisher/ 配置：${migrated.join(", ")} -> ~/.easygame/`);

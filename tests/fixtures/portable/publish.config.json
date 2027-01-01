@@ -1,0 +1,1 @@
+{"title":"点亮星星","adapt":{"replay":[{"click":"#star","expect":"#score","text":"1"},{"click":"#restart","expect":"#score","text":"0"}]}}

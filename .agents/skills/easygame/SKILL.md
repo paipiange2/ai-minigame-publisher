@@ -17,6 +17,8 @@ version: 1.3.0
 author: "paipiange2"
 ---
 
+涉及 H5 六端自动适配、AI 修复、冻结版本复验或发布时，先读 [V3.1 预览版操作指南](references/adapt-v3.md)。默认只在本地运行；未获源码传输授权时使用 `--ai off`。区分本地 verified、待官方验证和平台实际上线。
+
 # EasyGame — AI 小游戏多平台一键发布 Skill (`easygame`，原 `ai-minigame-publisher`)
 
 本技能专为“**装完即用、一键发布或按需多选发布**”设计，内置零依赖 Node.js 编排器（仅需 Node 18+），把 **18 个平台**统一收口到一条闭环流水线里，并原生支持 **OpenGame**（`nexu-io/opengame`）模板自动识别：

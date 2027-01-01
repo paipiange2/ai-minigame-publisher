@@ -314,8 +314,41 @@
             <label class="field">开局顶部欢迎标语（可选，3 秒自动消失）
               <input class="input" id="inpBanner" placeholder="留空不显示；例如：原创改版 · 快来挑战最高分" />
             </label>
+            <label class="field hidden" id="roundSecondsField">每局时长（秒）
+              <input class="input" id="inpRoundSeconds" type="number" min="5" max="180" step="1" />
+            </label>
             <button class="btn primary" id="saveCustomBtn">保存修改并刷新右侧试玩</button>
+            <button class="btn hidden" id="btnPackCanvasTargets">构建四个平台适配包</button>
           </div>
+        </div>
+
+        <div class="panel stack hidden" id="adaptPanel">
+          <h3>多平台适配 · V3.1</h3>
+          <div class="muted small">先验证原版，再分别构建和试玩。适配不会发布游戏或改写原文件。</div>
+          <div class="grid-2 small" id="adaptChoices"></div>
+          <label class="field">改写方式
+            <select class="input" id="adaptMode">
+              <option value="off">本地规则 · 不发送源码</option>
+              <option value="repair">AI 修复 · 仅处理可定位的运行错误</option>
+              <option value="migrate">AI 改写与修复 · 补齐平台就绪事件</option>
+            </select>
+          </label>
+          <div class="stack small hidden" id="adaptBudget">
+            <div class="grid-2">
+              <label>调用上限<input class="input" id="adaptCalls" type="number" min="1" max="8" value="8"></label>
+              <label>Token 上限<input class="input" id="adaptTokens" type="number" min="1" max="64000" value="64000"></label>
+            </div>
+            <div id="adaptScope">查看计划后，可确认模型和脚本范围。</div>
+            <label><input type="checkbox" id="adaptConsent" disabled> 允许本次适配向上述模型发送所列脚本片段</label>
+          </div>
+          <div class="row-start">
+            <button class="btn primary" id="btnAdapt">一键适配 6 个平台</button>
+            <button class="btn sm" id="adaptPlan">查看计划</button>
+            <button class="btn sm" id="adaptHistory">历史版本</button>
+            <button class="btn sm hidden" id="adaptCancel">取消任务</button>
+          </div>
+          <div class="small" id="adaptStatus" role="status"></div>
+          <div class="stack small" id="adaptResults" style="overflow-wrap:anywhere"></div>
         </div>
 
         <div class="panel">
@@ -362,7 +395,7 @@
           </div>
         </div>
         <div class="preview-frame-wrap">
-          <iframe id="previewIframe" class="preview-frame" title="Live Game Preview"></iframe>
+          <iframe id="previewIframe" class="preview-frame" title="Live Game Preview" sandbox="allow-scripts allow-same-origin allow-pointer-lock" allow="fullscreen" referrerpolicy="no-referrer"></iframe>
         </div>
         <div class="metrics" id="inspectMetrics"></div>
         <ul class="warns" id="inspectWarns"></ul>
@@ -587,22 +620,22 @@ function toast(msg, isErr = false) {
   toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
 }
 
-async function api(url, opts = {}) {
+async function api(url, opts = {}, acceptReport = false) {
   const res = await fetch(url, {
     headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     ...opts
   });
   const data = await res.json();
-  if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok || (data.ok === false && !(acceptReport && data.report?.results))) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
-function switchTab(name) {
+function switchTab(name, { checkAuth = true } = {}) {
   document.querySelectorAll(".step-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   ["templates","customize","publish","ai"].forEach(t => {
     document.getElementById("tab-" + t).classList.toggle("hidden", t !== name);
   });
-  if (name === "publish" && Object.keys(STATE.doctorMap).length === 0) {
+  if (name === "publish" && checkAuth && Object.keys(STATE.doctorMap).length === 0) {
     refreshDoctor(true);
   }
 }
@@ -754,6 +787,7 @@ function renderTemplates() {
 }
 
 async function selectProject(name, jumpToCustomize = false) {
+  resetAdapt();
   STATE.activeProject = name;
   renderLocalProjects();
   const hasProj = Boolean(name);
@@ -765,6 +799,7 @@ async function selectProject(name, jumpToCustomize = false) {
   }
   try {
     const data = await api(`/api/project/inspect?name=${encodeURIComponent(name)}`);
+    if (STATE.activeProject !== name) return;
     STATE.currentInspect = data;
     hydrateProjectViews(data);
     if (jumpToCustomize) switchTab("customize");
@@ -773,7 +808,249 @@ async function selectProject(name, jumpToCustomize = false) {
   }
 }
 
+const adaptEl = id => document.getElementById(id);
+const adaptSelected = () => [...document.querySelectorAll("#adaptChoices input:checked")].map(el => el.value);
+let adaptEpoch = 0, adaptDirty = false, reviewedPlan;
+function adaptBusy(busy) {
+  const count = adaptSelected().length;
+  adaptEl("btnAdapt").textContent = `一键适配 ${count} 个平台`;
+  adaptEl("btnAdapt").disabled = adaptEl("adaptPlan").disabled = busy || !count;
+  adaptEl("adaptHistory").disabled=busy;
+  document.querySelectorAll("#adaptChoices input,#adaptMode,#adaptCalls,#adaptTokens").forEach(el => el.disabled = busy);
+  adaptEl("adaptConsent").disabled = busy || !reviewedPlan;
+  if (!busy) adaptEl("adaptCancel").classList.add("hidden");
+}
+function resetAdapt() {
+  adaptEpoch++;
+  reviewedPlan = null;
+  adaptEl("adaptConsent").checked=false;
+  adaptEl("adaptScope").textContent="查看计划后，可确认模型和脚本范围。";
+  adaptEl("adaptBudget").classList.toggle("hidden",adaptEl("adaptMode").value==="off");
+  adaptBusy(false);
+  adaptEl("adaptResults").replaceChildren();
+  adaptEl("adaptStatus").textContent = "";
+}
+function setupAdapt(ids) {
+  if (!ids?.length) return;
+  adaptEl("adaptPanel").classList.remove("hidden");
+  adaptEl("adaptChoices").innerHTML = ids.map(id =>
+    `<label><input type="checkbox" checked value="${esc(id)}"> ${esc(STATE.platforms.find(p => p.id === id)?.name || id)}</label>`).join("");
+  adaptEl("adaptChoices").onchange = resetAdapt;
+  for (const id of ["adaptMode","adaptCalls","adaptTokens"]) adaptEl(id).onchange=resetAdapt;
+  for (const id of ["inpTitle","inpSummary","inpVersion","inpAccent","inpBanner","inpRoundSeconds"]) {
+    adaptEl(id).addEventListener("input", () => { adaptDirty = true; });
+  }
+  adaptEl("btnAdapt").onclick = () => runAdapt(false);
+  adaptEl("adaptPlan").onclick = () => runAdapt(true);
+  adaptEl("adaptHistory").onclick = showAdaptHistory;
+  adaptBusy(false);
+}
+function renderAdapt(job, release) {
+  const operations = new Map([["await","等待加载完成"],["awaitAll","等待并发加载完成"],["bind","恢复方法绑定"],
+    ["binding","修正变量引用"],["element","补充页面元素"],["ready","补充就绪通知"]]);
+  const labels = {queued:"排队中",running:"适配中",completed:"全部完成",partial:"部分完成",failed:"失败",
+    cancelled:"已取消",blocked:"受阻",verified:"已验证",candidate:"候选 · 待验证",ready:"可构建",needs_input:"需补充",
+    interrupted:"已中断",recovering:"复核检查点",planned:"等待构建",transforming:"改写中",repairing:"AI 修复中",building:"打包中",validating:"验证中",sealing:"封存中"};
+  const counts = {};
+  adaptEl("adaptResults").innerHTML = job.targets.map(t => {
+    const status = t.outcome === "pending" ? t.phase : t.outcome || t.readiness;
+    const label = labels[status] || status;
+    counts[label] = (counts[label] || 0) + 1;
+    const artifact = release?.targets.find(a => a.platformId === t.platformId);
+    const reason = t.reason || t.blockers?.join("、") || t.official;
+    const history = t.attempts || [];
+    const interaction = t.checks?.browser?.interaction;
+    const repairSteps = history.filter(a=>a.replayStep && (a.advancedTo || a.code==="PASSED")).map(a=>a.replayStep);
+    const repaired = repairSteps.length && history.at(-1)?.code==="PASSED" && t.checks?.browser?.status==="passed";
+    return `<div style="border-top:1px solid #ffffff26;padding-top:8px">
+      <div class="row"><strong>${esc(t.name)}</strong><span class="${status === "verified" ? "st-ok" : "st-warn"}">${esc(label)}</span></div>
+      ${reason ? `<div>${esc(reason)}</div>` : ""}
+      ${repaired?`<div class="st-ok">已修复第 ${esc(repairSteps.join("、"))} 步的错误，整局回放通过</div>`:""}
+      ${typeof interaction==="string"?`<div class="muted">${esc(interaction)}</div>`:""}
+      ${history.map(a=>`<details><summary>${a.cached?"复用补丁并复测":a.source==="not_called"?"修复前检查":`AI 第 ${esc(a.round)} 次`}${operations.has(a.operation)?` · ${operations.get(a.operation)}`:""}${a.replayStep?` · 回放第 ${esc(a.replayStep)} 步`:""} · ${a.advancedTo?`已通过，下一处错误在第 ${esc(a.advancedTo)} 步`:esc(a.code==="PASSED"?"复测通过":a.code||"处理中")}</summary>
+        ${esc(a.model||"")} · ${esc(a.tokens??a.reserved??0)} Token${a.tokens==null && a.reserved?"（预留）":""}
+        <pre style="white-space:pre-wrap;max-height:240px;overflow:auto">${esc(a.diff||"未应用补丁")}</pre></details>`).join("")}
+      <details><summary>${t.changes ? "改动与检查" : "适配计划"}</summary>
+        ${esc(t.steps?.join(" → "))}
+        ${(t.changes || []).map(c => `<div>${esc(c.file)} · ${c.bytes} B · ${esc(c.sdk || "布局适配")}</div>`).join("")}
+        ${t.checks ? `<div>资源：${esc(t.checks.assets)} · ZIP：${esc(t.checks.zip)} · 试玩：${esc(t.checks.browser.status)}</div>` : ""}
+        <div class="muted">${esc(t.guide)}</div>
+      </details>
+      ${artifact ? `<div class="row-start" style="margin-top:6px">
+        ${status==="verified"?`<label><input type="checkbox" data-deliver="${esc(t.platformId)}"> 选入发布</label>`:""}
+        <a class="btn sm" href="${esc(artifact.previewUrl)}" target="_blank" rel="noopener noreferrer">试玩</a>
+        <button class="btn sm" data-check="${esc(t.platformId)}">复验此包</button>
+        <a class="btn sm" href="${esc(artifact.downloadUrl)}" download>下载${status === "candidate" ? "候选" : ""} ZIP · ${(artifact.zipBytes / 1024).toFixed(1)} KB</a>
+      </div>` : ""}
+      ${job.jobId && ["failed","blocked","cancelled"].includes(status) && !["running","queued","interrupted"].includes(job.status) ? `<button class="btn sm" data-retry="${esc(t.platformId)}">仅重试此端</button>`:""}</div>`;
+  }).join("");
+  adaptEl("adaptStatus").textContent = [labels[job.status] || "本地计划", ...Object.entries(counts).map(([k,v]) => `${k} ${v}`), job.error].filter(Boolean).join(" · ");
+  if(job.ai?.usage) adaptEl("adaptStatus").textContent+=` · 模型调用 ${job.ai.usage.calls}/${job.ai.calls} 次，计入预算 ${job.ai.usage.tokens} Token`;
+  const delivery=[...adaptEl("adaptResults").querySelectorAll("[data-deliver]")];
+  if(delivery.length) {
+    const button=document.createElement("button");
+    const selected=()=>delivery.filter(box=>box.checked).map(box=>box.dataset.deliver);
+    const update=()=>{
+      button.disabled=!selected().length;
+      button.textContent=`核对已验收版本并发布（${selected().length}）`;
+    };
+    delivery.forEach(box=>box.onchange=update);
+    update();
+    button.className="btn primary";
+    button.onclick=async()=>{
+      const projectName=STATE.activeProject,platforms=selected(),epoch=adaptEpoch;
+      const releaseId=release.releaseId;
+      button.disabled=true;
+      try {
+        if(adaptDirty) throw Error("请先保存编辑并重新适配，避免提交旧版本。");
+        const {confirmationToken,details}=await api("/api/publish/prepare",{
+          method:"POST",body:JSON.stringify({projectName,platforms,releaseId})});
+        if(epoch!==adaptEpoch||selected().join()!==platforms.join()) return;
+        pendingSubmission={projectName,platforms,releaseId,confirmationToken};
+        adaptEl("confirmSubmitSummary").innerHTML=`
+          <strong>${esc(details.title)} · ${esc(details.version)}</strong>
+          <div>${esc(details.summary||"")}</div>
+          <div>封面：${esc(details.cover||"未设置")}</div>
+          ${details.platforms.map((p,i)=>{
+            const d=details.destinations[i];
+            const action=p.id==="itch-io"?`直接更新线上频道 ${d.target||"未配置"}:${d.channel||"html5"}`:
+              p.id==="taptap-play"?`开发者 ${d.devId||"未设置"} · 应用 ${d.appId||"未设置"} · 绑定主包并提审，审核通过后立即上线`:
+              `${d.mode==="update"?"更新 "+(d.toyId||"未设置"):"新建"} · ${d.visibility||"平台默认可见性"} · 提审`;
+            return `<p><b>${esc(p.name)}</b> · ${esc(action)}<br>已验收${p.kind==="directory"?"目录":"压缩包"} ${esc(p.sha256.slice(0,16))}…</p>`;
+          }).join("")}
+          <div class="muted small">本次使用已试玩的版本。确认在 5 分钟内有效，仅使用一次。</div>`;
+        adaptEl("confirmSubmitModal").classList.add("open");
+      } catch(err){toast(err.message,true);}
+      finally {update();}
+    };
+    adaptEl("adaptResults").append(button);
+  }
+  for(const btn of adaptEl("adaptResults").querySelectorAll("[data-check]")) btn.onclick=async()=>{
+    btn.disabled=true;
+    btn.textContent="复验中…";
+    try {
+      const result=await api(`/api/adapt/releases/${release.releaseId}/verify`,{method:"POST",body:JSON.stringify({platforms:[btn.dataset.check]})});
+      const t=result.targets[0];
+      btn.textContent=t.checks?.browser?.status==="passed"?"本地复验通过":"未通过复验";
+      if(t.reason) toast(t.reason,t.outcome==="failed");
+    } catch(err){ btn.textContent="复验失败";toast(err.message,true); }
+    finally { btn.disabled=false; }
+  };
+  for(const btn of adaptEl("adaptResults").querySelectorAll("[data-retry]")) btn.onclick=()=>{
+    for (const el of document.querySelectorAll("#adaptChoices input")) el.checked=el.value===btn.dataset.retry;
+    resetAdapt();
+    runAdapt(false);
+  };
+  if (job.status==="interrupted") {
+    const button=document.createElement("button");
+    button.className="btn sm";button.textContent="从检查点恢复 · 本地规则";
+    button.onclick=()=>followAdapt(job.jobId,true);
+    adaptEl("adaptResults").append(button);
+  }
+}
+async function showAdaptHistory() {
+  resetAdapt();
+  const epoch=adaptEpoch, status=adaptEl("adaptStatus");
+  status.textContent="正在读取最近的任务…";
+  try {
+    const {items}=await api(`/api/adapt/history?projectName=${encodeURIComponent(STATE.activeProject)}`);
+    if(epoch!==adaptEpoch) return;
+    status.textContent=items.length?"选择一个任务查看结果":"还没有适配记录";
+    for(const item of items) {
+      const button=document.createElement("button");
+      button.className="btn sm";
+      button.textContent=`${new Date(item.at).toLocaleString()} · ${item.platforms.length} 端 · ${item.stale?"源码或规则已变化":item.releaseId?"查看版本":"查看任务"}`;
+      button.onclick=()=>followAdapt(item.jobId,false,item.stale);
+      adaptEl("adaptResults").append(button);
+    }
+  } catch(err) {if(epoch===adaptEpoch) status.textContent=err.message;}
+}
+async function followAdapt(id,resume=false,stale=false) {
+  const epoch=++adaptEpoch;
+  adaptBusy(true);
+  try {
+    if(resume) {
+      const job=await api(`/api/adapt/jobs/${id}/resume`,{method:"POST",body:JSON.stringify({requestId:crypto.randomUUID()})});
+      id=job.jobId;
+    }
+    await watchAdapt(id,epoch);
+    if(stale && epoch===adaptEpoch) adaptEl("adaptStatus").textContent="历史结果 · 当前源码或规则已变化，请重新适配";
+  } catch(err) {if(epoch===adaptEpoch) adaptEl("adaptStatus").textContent=err.message;}
+  finally {if(epoch===adaptEpoch) adaptBusy(false);}
+}
+async function runAdapt(planOnly) {
+  const epoch = ++adaptEpoch, projectName = STATE.activeProject, platforms = adaptSelected();
+  const post = (url, body) => api(url, {method:"POST", body:JSON.stringify(body)});
+  const status = adaptEl("adaptStatus");
+  adaptBusy(true);
+  status.textContent = "正在分析工程…";
+  adaptEl("adaptResults").replaceChildren();
+  try {
+    if (adaptDirty && (planOnly || !await saveProjectCustomization())) {
+      status.textContent = "请先保存修改，再查看计划或构建。";
+      return;
+    }
+    if (epoch !== adaptEpoch) return;
+    const aiMode=adaptEl("adaptMode").value;
+    const report = await post("/api/adapt/plan", {projectName, platforms,aiMode,
+      maxCalls:Number(adaptEl("adaptCalls").value),maxTokens:Number(adaptEl("adaptTokens").value)});
+    if (epoch !== adaptEpoch) return;
+    renderAdapt(report);
+    if (report.ai) {
+      const ai=report.ai;
+      adaptEl("adaptScope").textContent=`${ai.model} · ${ai.origin} · ${platforms.join("、")} · 最多 ${ai.calls} 次 / ${ai.tokens} Token。入口脚本：${ai.files.join("、")||"没有可用脚本"}`;
+      if(reviewedPlan!==report.planId) adaptEl("adaptConsent").checked=false;
+      reviewedPlan=report.planId;
+      if(!adaptEl("adaptConsent").checked) {
+        status.textContent+=" · 确认脚本范围后再开始适配";
+        return;
+      }
+    }
+    if (planOnly) return;
+    const allowSource=!!report.ai && adaptEl("adaptConsent").checked;
+    adaptEl("adaptConsent").checked=false;
+    const {jobId} = await post("/api/adapt/jobs", {planId:report.planId, allowSource,requestId:crypto.randomUUID()});
+    await watchAdapt(jobId,epoch);
+  } catch (err) {
+    if (epoch === adaptEpoch) status.textContent = err.message;
+  } finally {
+    if (epoch === adaptEpoch) adaptBusy(false);
+  }
+}
+async function watchAdapt(jobId,epoch) {
+    if (epoch !== adaptEpoch) return;
+    const url = `/api/adapt/jobs/${jobId}`;
+    const cancel = adaptEl("adaptCancel");
+    cancel.classList.remove("hidden");
+    cancel.onclick = async () => {
+      try { await api(url + "/cancel",{method:"POST",body:"{}"}); toast("已请求取消"); }
+      catch (err) { toast(err.message, true); }
+    };
+    let after = 0, failures = 0;
+    while (epoch === adaptEpoch) {
+      let job;
+      try { job = await api(`${url}?after=${after}`); failures = 0; }
+      catch (err) {
+        if (++failures >= 3) throw err;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        continue;
+      }
+      if (epoch !== adaptEpoch) return;
+      after = job.lastSeq;
+      renderAdapt(job);
+      if (!["queued","running"].includes(job.status)) {
+        if (job.releaseId) {
+          const release = await api(`/api/adapt/releases/${job.releaseId}`);
+          if (epoch === adaptEpoch) renderAdapt(job, release);
+        }
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+}
+
 function hydrateProjectViews(data) {
+  adaptDirty = false;
   const insp = data.inspection || {};
   const cfg = data.config || {};
   const title = cfg.title || insp.inferredTitle || data.projectName;
@@ -784,6 +1061,9 @@ function hydrateProjectViews(data) {
   document.getElementById("inpVersion").value = cfg.version || "1.0.0";
   document.getElementById("inpAccent").value = cfg.studioAccentColor || "#38bdf8";
   document.getElementById("inpBanner").value = cfg.studioBannerText || "";
+  document.getElementById("roundSecondsField").classList.toggle("hidden", !data.canvasRules);
+  document.getElementById("btnPackCanvasTargets").classList.toggle("hidden", !data.canvasTargets?.length);
+  document.getElementById("inpRoundSeconds").value = data.canvasRules?.roundSeconds ?? "";
   document.getElementById("restoreBackupBtn").classList.toggle("hidden", !data.hasBackup);
 
   const covText = document.getElementById("coverStatusText");
@@ -814,8 +1094,8 @@ function hydrateProjectViews(data) {
 }
 
 function reloadPreviewFrame() {
-  if (!STATE.currentInspect) return;
-  document.getElementById("previewIframe").src = `${STATE.currentInspect.previewUrl}?t=${Date.now()}`;
+  const previewUrl = STATE.currentInspect?.previewUrl;
+  document.getElementById("previewIframe").src = previewUrl ? `${previewUrl}?t=${Date.now()}` : "about:blank";
 }
 
 function renderPresets() {
@@ -1072,7 +1352,11 @@ function openCredModal(platformId) {
 }
 
 function closeCredModal() { document.getElementById("credModal").classList.remove("open"); }
-function closeConfirmModal() { document.getElementById("confirmSubmitModal").classList.remove("open"); }
+let pendingSubmission = null;
+function closeConfirmModal() {
+  pendingSubmission = null;
+  document.getElementById("confirmSubmitModal").classList.remove("open");
+}
 
 async function refreshDoctor(auth = true) {
   const btn = document.getElementById("checkDoctorBtn");
@@ -1090,24 +1374,26 @@ async function refreshDoctor(auth = true) {
   }
 }
 
-async function executePublish(action) {
-  if (!STATE.activeProject) {
+async function executePublish(action, submission = null) {
+  const projectName = submission?.projectName || STATE.activeProject;
+  if (!projectName) {
     switchTab("templates");
     return toast("请先在第 1 步选一个游戏模板或本地项目", true);
   }
-  const platforms = Array.from(STATE.selectedPlatforms);
+  const platforms = submission?.platforms || Array.from(STATE.selectedPlatforms);
   if (!platforms.length) return toast("请至少勾选 1 个平台", true);
 
-  const btns = [document.getElementById("btnPackOnly"), document.getElementById("btnPublishPreview"), document.getElementById("btnPublishSubmit")];
+  const btns = ["btnPackOnly", "btnPublishPreview", "btnPublishSubmit", "btnPackCanvasTargets"].map(id => document.getElementById(id));
   btns.forEach(b => b.disabled = true);
   toast(action === "submit" ? "正在正式提交上架，请稍候..." : (action === "preview" ? "正在一键打包并上传预览..." : "正在批量打合规 ZIP..."));
 
   try {
     const res = await api("/api/publish", {
       method: "POST",
-      body: JSON.stringify({ projectName: STATE.activeProject, platforms, action })
-    });
+      body: JSON.stringify({ projectName, platforms, action, releaseId:submission?.releaseId,confirmationToken: submission?.confirmationToken })
+    }, true);
     const report = res.report;
+    if(submission?.releaseId) switchTab("publish",{checkAuth:false});
     const panel = document.getElementById("publishResultPanel");
     panel.classList.remove("hidden");
     const s = report.summary || {};
@@ -1117,6 +1403,9 @@ async function executePublish(action) {
 
     const statusLabel = {
       submitted: "✅ 已正式提交",
+      live: "已上线",
+      unknown: "结果待平台核对",
+      blocked: "已阻止重复操作",
       uploaded: "🚀 已上传预览/草稿",
       packaged: "📦 已打标准包（点打开后台上传）",
       manual_handoff: "📦 已生成交接包",
@@ -1135,7 +1424,7 @@ async function executePublish(action) {
       if (r.platformId === "bilibili-toy" && r.commandResult?.stdout) {
         try { previewUrl = JSON.parse(r.commandResult.stdout).preview_url || ""; } catch {}
       }
-      const okSet = new Set(["submitted","uploaded","packaged","manual_handoff","ready"]);
+      const okSet = new Set(["submitted","live","uploaded","packaged","manual_handoff","ready"]);
       const cls = okSet.has(r.status) ? "st-ok" : (r.status === "failed" ? "st-err" : "st-warn");
       return `
         <div class="res-card">
@@ -1144,6 +1433,7 @@ async function executePublish(action) {
             <span class="${cls}" style="font-weight:700;">${esc(statusLabel[r.status] || r.status)}</span>
           </div>
           <div class="muted small" style="margin:5px 0;">${esc(r.reason || r.nextAction || "")}</div>
+          ${r.adaptation ? `<div class="muted small">每局 ${esc(r.adaptation.rules.roundSeconds)} 秒 · 源码 ${esc(r.adaptation.sourceSha256.slice(0, 12))}</div>` : ""}
           ${previewUrl ? `<div>预览地址：<a href="${esc(previewUrl)}" target="_blank" rel="noopener">${esc(previewUrl)}</a></div>` : ""}
           ${r.artifact?.zipPath ? `<div class="mono" style="margin-top:4px;">${esc(r.artifact.zipPath)}</div>` : ""}
           <div class="row-start" style="margin-top:8px;">
@@ -1157,7 +1447,7 @@ async function executePublish(action) {
       b.onclick = () => { navigator.clipboard?.writeText(b.dataset.zip); toast("已复制 ZIP 路径"); };
     });
     panel.scrollIntoView({ behavior: "smooth" });
-    toast("发布流程已完成，请查看结果卡片！");
+    toast(s.failed ? "部分平台失败，请查看结果卡片。" : action === "pack" ? "打包已完成，请查看各平台结果。" : "发布流程已完成，请查看结果卡片！", Boolean(s.failed));
   } catch (err) {
     toast("发布出错：" + err.message, true);
   } finally {
@@ -1183,7 +1473,7 @@ document.getElementById("switchWorkspaceBtn").onclick = async () => {
     STATE.projects = res.projects || [];
     document.getElementById("workspaceLabel").textContent = res.workspaceDir;
     renderLocalProjects();
-    if (STATE.projects.length > 0) await selectProject(STATE.projects[0].name, false);
+    await selectProject(STATE.projects[0]?.name || "", false);
     toast(`已切换目录，发现 ${STATE.projects.length} 个游戏`);
   } catch (err) {
     toast(err.message, true);
@@ -1214,34 +1504,62 @@ document.getElementById("loadAllCatalogBtn").onclick = async () => {
 document.getElementById("toggleOrientBtn").onclick = () => document.getElementById("previewIframe").classList.toggle("landscape");
 document.getElementById("reloadPreviewBtn").onclick = reloadPreviewFrame;
 
-document.getElementById("saveCustomBtn").onclick = async () => {
-  if (!STATE.activeProject) return;
+async function saveProjectCustomization() {
+  const projectName = STATE.activeProject;
+  const roundInput = document.getElementById("inpRoundSeconds");
+  const canvasRules = STATE.currentInspect?.canvasRules;
+  if (!projectName) return false;
+  if (canvasRules && (!roundInput.value || !roundInput.reportValidity())) {
+    toast("每局时长必须是 5 到 180 之间的整数。", true);
+    return false;
+  }
   try {
     const res = await api("/api/project/customize", {
       method: "POST",
       body: JSON.stringify({
-        projectName: STATE.activeProject,
+        projectName,
         title: document.getElementById("inpTitle").value,
         summary: document.getElementById("inpSummary").value,
         version: document.getElementById("inpVersion").value,
         accentColor: document.getElementById("inpAccent").value,
-        bannerText: document.getElementById("inpBanner").value
+        bannerText: document.getElementById("inpBanner").value,
+        ...(canvasRules && { roundSeconds: roundInput.valueAsNumber })
       })
     });
-    STATE.currentInspect = { ...STATE.currentInspect, config: res.config, inspection: res.inspection, hasBackup: res.hasBackup };
+    if (STATE.activeProject !== projectName) return false;
+    STATE.currentInspect = { ...STATE.currentInspect, config: res.config, inspection: res.inspection, hasBackup: res.hasBackup, canvasRules: res.canvasRules || null };
     hydrateProjectViews(STATE.currentInspect);
     toast("修改已保存，右侧试玩已刷新！");
+    return true;
   } catch (err) {
     toast("保存失败：" + err.message, true);
+    return false;
+  }
+}
+document.getElementById("saveCustomBtn").onclick = saveProjectCustomization;
+document.getElementById("btnPackCanvasTargets").onclick = async (event) => {
+  const button = event.currentTarget;
+  const platforms = STATE.currentInspect?.canvasTargets;
+  if (!platforms?.length) return;
+  button.disabled = true;
+  try {
+    const projectName = STATE.activeProject;
+    if (!await saveProjectCustomization()) return;
+    STATE.selectedPlatforms = new Set(platforms);
+    renderPlatforms();
+    switchTab("publish", { checkAuth: false });
+    await executePublish("pack", { projectName, platforms });
+  } finally {
+    button.disabled = false;
   }
 };
 
 document.getElementById("restoreBackupBtn").onclick = async () => {
   if (!STATE.activeProject) return;
   try {
-    await api("/api/project/restore", { method: "POST", body: JSON.stringify({ projectName: STATE.activeProject }) });
+    const result = await api("/api/project/restore", { method: "POST", body: JSON.stringify({ projectName: STATE.activeProject }) });
     await selectProject(STATE.activeProject, false);
-    toast("已还原到最初的原版文件！");
+    toast(result.restoredPublishFields ? "已还原游戏文件和发布资料！" : "已还原游戏文件；旧版备份未保存发布资料。");
   } catch (err) {
     toast("还原失败：" + err.message, true);
   }
@@ -1255,7 +1573,7 @@ document.getElementById("convertWebpBtn").onclick = async () => {
     await new Promise((resolve, reject) => {
       img.onload = resolve;
       img.onerror = () => reject(new Error("无法读取 cover.webp"));
-      img.src = `${STATE.currentInspect.previewUrl}cover.webp?t=${Date.now()}`;
+      img.src = `${STATE.currentInspect.coverWebpUrl}&t=${Date.now()}`;
     });
     const canvas = document.createElement("canvas");
     canvas.width = img.naturalWidth || 512;
@@ -1474,21 +1792,42 @@ document.getElementById("autoSetupBtn").onclick = async () => {
 
 document.getElementById("btnPackOnly").onclick = () => executePublish("pack");
 document.getElementById("btnPublishPreview").onclick = () => executePublish("preview");
-document.getElementById("btnPublishSubmit").onclick = () => {
-  if (!STATE.activeProject) {
+document.getElementById("btnPublishSubmit").onclick = async (event) => {
+  const projectName = STATE.activeProject;
+  if (!projectName) {
     switchTab("templates");
     return toast("请先在第 1 步选一个游戏模板或本地项目", true);
   }
   const platforms = Array.from(STATE.selectedPlatforms);
   if (!platforms.length) return toast("请至少勾选 1 个平台", true);
-  const names = STATE.platforms.filter(p => STATE.selectedPlatforms.has(p.id)).map(p => p.name).join("、");
-  document.getElementById("confirmSubmitSummary").innerHTML = `
-    <div><strong>发布作品：</strong>${esc(document.getElementById("inpTitle").value || STATE.activeProject)}（v${esc(document.getElementById("inpVersion").value || "1.0.0")}）</div>
-    <div style="margin-top:6px;"><strong>目标平台（${platforms.length} 个）：</strong>${esc(names)}</div>
-  `;
-  document.getElementById("confirmSubmitModal").classList.add("open");
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const { confirmationToken, details } = await api("/api/publish/prepare", {
+      method: "POST", body: JSON.stringify({ projectName, platforms })
+    });
+    if (STATE.activeProject !== projectName || platforms.length !== STATE.selectedPlatforms.size ||
+        !platforms.every(id => STATE.selectedPlatforms.has(id))) return;
+    pendingSubmission = { projectName, platforms, confirmationToken };
+    const names = details.platforms.map(p => p.name).join("、");
+    document.getElementById("confirmSubmitSummary").innerHTML = `
+      <div><strong>发布作品：</strong>${esc(details.title)}（v${esc(details.version)}）</div>
+      <div><strong>简介：</strong>${esc(details.summary || "（未填写）")}</div>
+      <div><strong>封面：</strong>${esc(details.cover || "（未设置）")}</div>
+      <div style="margin-top:6px;"><strong>目标平台（${details.platforms.length} 个）：</strong>${esc(names)}</div>
+    `;
+    document.getElementById("confirmSubmitModal").classList.add("open");
+  } catch (err) {
+    toast("准备发布失败：" + err.message, true);
+  } finally {
+    button.disabled = false;
+  }
 };
-document.getElementById("confirmSubmitGoBtn").onclick = () => { closeConfirmModal(); executePublish("submit"); };
+document.getElementById("confirmSubmitGoBtn").onclick = () => {
+  const submission = pendingSubmission;
+  closeConfirmModal();
+  if (submission) executePublish("submit", submission);
+};
 
 const SHARE_INSTALL_PROMPT = "帮我安装 拍片哥EasyGame（GitHub 仓库：https://github.com/paipiange2/easygame ，在线主页：https://paipiange2.github.io/easygame/）里的 easygame Skill（按我当前系统运行仓库根目录的 install.ps1 或 install.sh），装完后直接帮我后台启动并打开 拍片哥EasyGame 可视化工作台（http://127.0.0.1:4173），让我立刻能在浏览器里选模板、扫码或填 Key 登录并一键发布。";
 async function copyShareInstallPrompt() {
@@ -1510,6 +1849,7 @@ document.getElementById("copySharePromptBtn").onclick = copyShareInstallPrompt;
     STATE.workspaceDir = st.workspaceDir;
     STATE.featured = st.featured?.templates || [];
     STATE.platforms = st.platforms || [];
+    setupAdapt(st.adaptTargets);
     STATE.presets = st.presets || {};
     STATE.projects = st.projects || [];
     STATE.llm = st.llm || STATE.llm;

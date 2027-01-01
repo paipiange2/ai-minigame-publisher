@@ -1,0 +1,6 @@
+Slime Swell / 史莱姆膨胀城 — EasyGame 简体中文版
+Source: https://github.com/nexu-io/opengame/tree/8b497f8fa76efedcfa763bd20bb793b12366e5a9/templates/games/slime-swell
+OpenGame contributors, Apache License 2.0 (see LICENSE).
+Modified index.html and game.json: default Simplified Chinese, HUD, instructions, metadata, remix labels, readiness event. EasyGame builds add platform-specific integration.
+Guangzhou edition 1.1.0: original Guangzhou map generated using Doubao CLI. Modified camera, HUD, waterfront pickups and start location.
+1.2.0: Pearl River panorama by Doubao CLI, 14 landmark check-ins, map overview and eastward promenade.

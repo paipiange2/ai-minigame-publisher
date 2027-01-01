@@ -1,0 +1,163 @@
+{
+  "version": "3.0-100-phaser",
+  "platforms": [
+    "itch-io",
+    "taptap-play",
+    "bilibili-toy",
+    "youtube-playables",
+    "crazygames",
+    "telegram-miniapp"
+  ],
+  "samples": [
+    {
+      "id": "phaser-prism",
+      "title": "折光灯塔",
+      "category": "phaser",
+      "dir": "runs/eg100/phaser-prism",
+      "sha256": "1bcb081497cfae4ad2e5b044fcdcdfabb34e7073316ae93bc7c0b231377c74da",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "phaser-floes",
+      "title": "浮冰邮路",
+      "category": "phaser",
+      "dir": "runs/eg100/phaser-floes",
+      "sha256": "c8f92407e90f31da0657bc7c2cc58180da3f955fc7993537444fd3943ef05f2f",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "phaser-ballast",
+      "title": "云港吊架",
+      "category": "phaser",
+      "dir": "runs/eg100/phaser-ballast",
+      "sha256": "8f2ca3e9d62bd6c88eb4a256668afd471795d3907a0d1824ab5ca3e74d3eb833",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "phaser-tide",
+      "title": "染潮群岛",
+      "category": "phaser",
+      "dir": "runs/eg100/phaser-tide",
+      "sha256": "3c73539423d789fba95ecd56b83a7edcfc088d64dd89e180669092af22f026de",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "phaser-nectar",
+      "title": "蜜露调配",
+      "category": "phaser",
+      "dir": "runs/eg100/phaser-nectar",
+      "sha256": "f4c629b775086a82139b158b4b45499b7ed5a57b2d22d40f6f804a19d6257750",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "phaser-wires",
+      "title": "夜班收线员",
+      "category": "phaser",
+      "dir": "runs/eg100/phaser-wires",
+      "sha256": "b5574bb7ac1cfd75a951e27955849266638556d181ecfd2119d77ac72e30f09b",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "phaser-pairs",
+      "title": "十一号档案",
+      "category": "phaser",
+      "dir": "runs/eg100/phaser-pairs",
+      "sha256": "bb14e2ec966f502a5697d749ba15fab63f219b9794d1ba6d68f7e6519ceebcfa",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "phaser-siege",
+      "title": "落星炮台",
+      "category": "phaser",
+      "dir": "runs/eg100/phaser-siege",
+      "sha256": "7198ecb03dcd750a946a7ae2affa5a71d1a61845c0cc10b3c2e2a908da2776d8",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "phaser-sentry",
+      "title": "风谷哨站",
+      "category": "phaser",
+      "dir": "runs/eg100/phaser-sentry",
+      "sha256": "fc282204e572e5ec941fd7f86745c58c68c4341c774ae84053bb0d0a7bd4e820",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "phaser-depot",
+      "title": "月面货仓",
+      "category": "phaser",
+      "dir": "runs/eg100/phaser-depot",
+      "sha256": "ec22a17a4a4b4514adbbdd8db385ffaf0a96ea16e725bff8817c80c3a8397a54",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    }
+  ]
+}

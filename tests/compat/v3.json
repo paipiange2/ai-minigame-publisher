@@ -1,0 +1,63 @@
+{
+  "version": "3.0-small-2",
+  "platforms": [
+    "itch-io",
+    "taptap-play",
+    "bilibili-toy",
+    "youtube-playables",
+    "crazygames",
+    "telegram-miniapp"
+  ],
+  "samples": [
+    {
+      "id": "stars",
+      "category": "canvas",
+      "dir": "examples/demo-h5",
+      "sha256": "3f75707df726d56a2569c00007e748c513b4785dc577c769cbf28d1cec192beb",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "portable",
+      "category": "multi",
+      "dir": "tests/fixtures/portable",
+      "sha256": "bcff38cec9732c563c3e35f3b204af978a19d7fd162cea513c8dc2ad9165803f",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "explore",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "slime-swell",
+      "category": "assets",
+      "dir": "examples/slime-swell-zh",
+      "sha256": "9d9728a6992ce38f546ac4a275f5981eb32bbb8516ed55dd7437d82051d5f35e",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ],
+      "upstream": "https://github.com/nexu-io/opengame/tree/8b497f8fa76efedcfa763bd20bb793b12366e5a9/templates/games/slime-swell"
+    },
+    {
+      "id": "relay",
+      "category": "audio",
+      "dir": "tests/fixtures/replay-h5",
+      "sha256": "d5b2440c1f4a1a864564458e921d89b349885fd79f725f8bea941cdf5b0e1c56",
+      "matrix": ["support", "support", "support", "explore", "support", "support"]
+    }
+  ]
+}

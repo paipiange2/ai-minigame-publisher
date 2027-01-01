@@ -13,6 +13,11 @@ import zlib from "node:zlib";
 import https from "node:https";
 import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { buildCanvasTarget, CANVAS_TARGET_IDS, readCanvasRelease } from "./canvas-targets.mjs";
+import { prepareRelease } from "./adapt/release.mjs";
+import { confirmRelease, claimSubmission, deliveryResult, remoteReceipt, validateDestinations } from "./adapt/delivery.mjs";
+import { prepareTapAudit } from "./adapt/taptap.mjs";
+import { fail, store } from "./adapt/snapshot.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -54,6 +59,8 @@ function parseArgs(argv) {
     if (token.startsWith("--")) {
       const eqIdx = token.indexOf("=");
       const key = eqIdx === -1 ? token.slice(2) : token.slice(2, eqIdx);
+      if (["release", "scope", "confirm-scope", "platforms"].includes(key) && Object.hasOwn(flags, key))
+        throw new Error(`请只指定一次 --${key}。`);
       let value = true;
       if (eqIdx !== -1) {
         value = token.slice(eqIdx + 1);
@@ -137,8 +144,10 @@ function collectFiles(rootDir, { extraExcludes = new Set(), skipAbsDir = null } 
   return files;
 }
 
-export function createZipFromDir(sourceDir, outputZipPath, { extraExcludes = new Set(), skipAbsDir = null, prefixDir = "" } = {}) {
+export function createZipFromDir(sourceDir, outputZipPath, { extraExcludes = new Set(), skipAbsDir = null, prefixDir = "", reproducible = false } = {}) {
   const files = collectFiles(sourceDir, { extraExcludes, skipAbsDir });
+  // Frozen games should not depend on host locale or staging timestamps.
+  if (reproducible) files.sort((a, b) => a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0);
   const localParts = [];
   const centralParts = [];
   let offset = 0;
@@ -154,7 +163,9 @@ export function createZipFromDir(sourceDir, outputZipPath, { extraExcludes = new
     const checksum = crc32(raw);
     const rel = prefixDir ? `${prefixDir}/${file.relPath}` : file.relPath;
     const nameBuf = Buffer.from(rel.replace(/\\/g, "/"), "utf8");
-    const { dosDate, dosTime } = toDosDateTime(file.mtime);
+    const { dosDate, dosTime } = reproducible
+      ? { dosDate: 0x21, dosTime: 0 } // 1980-01-01, the first representable ZIP date
+      : toDosDateTime(file.mtime);
 
     const lfh = Buffer.alloc(30);
     lfh.writeUInt32LE(0x04034b50, 0);
@@ -351,7 +362,7 @@ function selectPlatforms(registry, flags) {
   return selectedIds.length === 0 ? registry.platforms : selectedIds.map((id) => byId.get(id));
 }
 
-function loadProjectConfig(projectDir, explicitConfigPath) {
+export function loadProjectConfig(projectDir, explicitConfigPath) {
   const candidate = explicitConfigPath
     ? path.resolve(explicitConfigPath)
     : path.join(projectDir, "publish.config.json");
@@ -366,7 +377,13 @@ function loadProjectConfig(projectDir, explicitConfigPath) {
 // Project Inspection
 // ============================================================================
 
-function inspectProject(projectDir, config = {}) {
+export function findWebEntry(effectiveRoot) {
+  return ["index.html", "dist/index.html"].find((file) =>
+    fs.statSync(path.join(effectiveRoot, file), { throwIfNoEntry: false })?.isFile()
+  ) || null;
+}
+
+export function inspectProject(projectDir, config = {}) {
   const absDir = path.resolve(projectDir);
   if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
     throw new Error(`项目目录不存在或不是目录：${absDir}`);
@@ -382,6 +399,7 @@ function inspectProject(projectDir, config = {}) {
 
   let detectedKind = "unknown";
   let entryFile = null;
+  const webEntry = findWebEntry(effectiveRoot);
 
   const rbxlFile = rootEntries.find((f) => f.endsWith(".rbxl") || f.endsWith(".rbxlx"));
   const apkFile = rootEntries.find((f) => f.endsWith(".apk"));
@@ -408,12 +426,9 @@ function inspectProject(projectDir, config = {}) {
   } else if (fs.existsSync(path.join(effectiveRoot, "ProjectSettings", "ProjectVersion.txt"))) {
     detectedKind = "unity";
     entryFile = "ProjectSettings/ProjectVersion.txt";
-  } else if (rootSet.has("index.html")) {
+  } else if (webEntry) {
     detectedKind = "h5-web";
-    entryFile = "index.html";
-  } else if (fs.existsSync(path.join(effectiveRoot, "dist", "index.html"))) {
-    detectedKind = "h5-web";
-    entryFile = "dist/index.html";
+    entryFile = webEntry;
   }
 
   const extraExcludes = new Set(Array.isArray(config.exclude) ? config.exclude : []);
@@ -543,6 +558,7 @@ function inspectProject(projectDir, config = {}) {
   return {
     projectDir: absDir,
     effectiveRoot,
+    webRoot: detectedKind === "h5-web" ? path.dirname(path.join(effectiveRoot, entryFile)) : null,
     detectedKind,
     isOpenGame,
     entryFile,
@@ -957,6 +973,8 @@ function appendPublishHistory(outDir, report, config) {
       previewUrl,
       zipPath: r.artifact?.zipPath || null,
       zipSha256: r.artifact?.sha256 || null,
+      ...(r.releaseId && { releaseId: r.releaseId, outcome: r.outcome, checksDigest: r.checksDigest,
+        payloadTreeSha256: r.payloadTreeSha256, environment: r.environment, receipt: r.receipt }),
       nextAction: r.nextAction || r.reason || null
     };
   });
@@ -966,6 +984,7 @@ function appendPublishHistory(outDir, report, config) {
     mode: report.mode,
     execute: report.execute,
     confirmSubmit: report.confirmSubmit,
+    ...(report.releaseId && { releaseId: report.releaseId, scopeDigest: report.scopeDigest }),
     projectDir: report.inspection.projectDir,
     title: config.title || report.inspection.inferredTitle || path.basename(report.inspection.projectDir),
     version: config.version || "1.0.0",
@@ -1241,6 +1260,7 @@ function writeUploadChecklist(platform, outDir, inspection, config, zipInfo, war
       "5. 用户确认具体提交内容后，运行 `233 publish <ZIP 路径> --compatibility-reviewed` 保存作品版本。",
       "6. 核对作品编号和版本，用户单独确认提审后运行 `233 game/arraign <gameCode> <gameVersion>`。"
     ] : [
+      platform.id === "youtube-playables" ? "- 上传前，用 [YouTube Playables SDK Test Suite](https://developers.google.com/youtube/gaming/playables/test_suite) 验证加载、首帧和交互就绪。" : "",
       `1. 打开 ${platform.portalUrl} 并登录创作者账号。`,
       zipInfo ? `2. 上传本目录下的 \`${path.basename(zipInfo.zipPath)}\`。` : "2. 按平台要求导入项目源码与素材。",
       "3. 粘贴标题与简介、上传封面图，确认后提交审核。",
@@ -1398,13 +1418,13 @@ document.querySelectorAll('[data-copy]').forEach(btn => {
 // Per-Platform Execution
 // ============================================================================
 
-async function executeForPlatform(platform, { inspection, config, outRoot, mode, execute, confirmSubmit }) {
+async function executeForPlatform(platform, { inspection, config, outRoot, mode, execute, confirmSubmit, canvasRelease, preparedArtifact, recheck }) {
   const platOutDir = path.join(outRoot, platform.id);
   const platCfg = (config.platforms && config.platforms[platform.id]) || {};
   const extraExcludes = new Set(Array.isArray(config.exclude) ? config.exclude : []);
   const warnings = [...inspection.warnings];
 
-  if (!platform.acceptedProjectKinds.includes(inspection.detectedKind)) {
+  if (!preparedArtifact && !platform.acceptedProjectKinds.includes(inspection.detectedKind)) {
     return {
       platformId: platform.id,
       name: platform.name,
@@ -1424,9 +1444,8 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
   if (platform.maxBundleSizeMB && inspection.totalSizeMB > platform.maxBundleSizeMB) {
     warnings.push(`当前工程未压缩体积 ${inspection.totalSizeMB} MB，超过该平台常规建议上限 ${platform.maxBundleSizeMB} MB。`);
   }
-  if (platform.id === "youtube-playables" && !inspection.signals.hasYtGameSdk) {
-    warnings.push("未在源码中检测到 `ytgame` / `firstFrameReady` 调用，YouTube Playables 正式提审前需接入官方 Playables SDK。");
-  }
+  const missingYouTubeSdk = platform.id === "youtube-playables" && !inspection.signals.hasYtGameSdk;
+  const youtubeSdkWarning = "未检测到 `ytgame` / `firstFrameReady` 调用，YouTube Playables 正式提审前需接入官方 Playables SDK。";
   if (platform.id === "crazygames" && !inspection.signals.hasCrazyGamesSdk) {
     warnings.push("未检测到 CrazyGames SDK；Basic Launch 可直接提交，如需广告分成与云存档建议接入 CrazyGames SDK v3。");
   }
@@ -1441,6 +1460,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
   }
 
   if (mode === "plan") {
+    if (missingYouTubeSdk) warnings.push(youtubeSdkWarning);
     const doctorInfo = runDoctor({ platforms: [platform] }, [platform]).platforms[0];
     return {
       platformId: platform.id,
@@ -1464,13 +1484,24 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
   fs.mkdirSync(platOutDir, { recursive: true });
   const rawSlug = config.title || inspection.inferredTitle || path.basename(inspection.projectDir);
   const gameSlug = String(rawSlug).replace(/[^\w\u4e00-\u9fa5-]+/g, "_").replace(/^_+|_+$/g, "") || "game";
+  let canvasTarget;
+  if (canvasRelease && CANVAS_TARGET_IDS.includes(platform.id)) {
+    try {
+      const build = buildCanvasTarget(platform.id, canvasRelease);
+      const entryDir = path.join(platOutDir, "build");
+      fs.mkdirSync(entryDir, { recursive: true });
+      fs.writeFileSync(path.join(entryDir, "index.html"), build.html, "utf8");
+      canvasTarget = { ...build.metadata, entryDir };
+    } catch (err) {
+      return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", reason: err.message };
+    }
+  }
+  if (missingYouTubeSdk && !canvasTarget?.sdk) warnings.push(youtubeSdkWarning);
 
   const buildZip = () => {
     const zipTarget = path.join(platOutDir, `${gameSlug}-${platform.id}.zip`);
-    const sourceRoot =
-      inspection.detectedKind === "h5-web" && inspection.entryFile === "dist/index.html" && !config.entryDir
-        ? path.join(inspection.effectiveRoot, "dist")
-        : inspection.effectiveRoot;
+    if (canvasTarget) return createZipFromDir(canvasTarget.entryDir, zipTarget);
+    const sourceRoot = inspection.webRoot || inspection.effectiveRoot;
     return createZipFromDir(sourceRoot, zipTarget, { extraExcludes, skipAbsDir: outRoot });
   };
 
@@ -1495,6 +1526,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
           artifact: zipInfo,
           guidePath,
           portalUrl: platform.portalUrl,
+          ...(canvasTarget && { adaptation: canvasTarget }),
           warnings,
           generatedAt: new Date().toISOString()
         },
@@ -1513,6 +1545,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       artifact: zipInfo,
       guidePath,
       manifestPath,
+      ...(canvasTarget && { adaptation: canvasTarget }),
       warnings,
       nextAction:
         platform.id === "233-leyuan"
@@ -1620,8 +1653,8 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     platform.cli.installHint;
   const manifestPath = path.join(platOutDir, "manifest.json");
 
-  let zipInfo = null;
-  if (inspection.detectedKind === "h5-web" && (mode === "pack" || platform.id === "taptap-maker" || platform.id === "taptap-play" || platform.id === "itch-io")) {
+  let zipInfo = preparedArtifact || null;
+  if (!zipInfo && inspection.detectedKind === "h5-web" && (canvasTarget || mode === "pack" || platform.id === "taptap-maker" || platform.id === "taptap-play" || platform.id === "itch-io")) {
     zipInfo = buildZip();
   }
 
@@ -1637,6 +1670,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
         authCommand: platform.cli.authCommand,
         companionSkill: platform.companionSkill,
         artifact: zipInfo,
+        ...(canvasTarget && { adaptation: canvasTarget }),
         warnings,
         generatedAt: new Date().toISOString()
       },
@@ -1645,6 +1679,15 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     ),
     "utf8"
   );
+
+  if (canvasTarget && !execute) {
+    const guidePath = writeUploadChecklist(platform, platOutDir, inspection, config, zipInfo, warnings);
+    return {
+      platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl,
+      status: "packaged", artifact: zipInfo, guidePath, manifestPath, adaptation: canvasTarget, warnings,
+      nextAction: "平台适配包已生成，可本地试玩；上传请走对应平台的发布流程。"
+    };
+  }
 
   if (!binPath) {
     return {
@@ -1707,9 +1750,9 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
     if (platform.id === "taptap-play" && (platCfg.screenOrientation === 0 || platCfg.screenOrientation === 1)) {
       uploadArgs.push("--screen-orientation", String(platCfg.screenOrientation));
     }
-    const upRes = runCommandSafe(binPath, uploadArgs, { cwd: platOutDir, timeoutMs: 300000 });
+    const upRes = runCommandSafe(binPath, uploadArgs, { cwd: path.dirname(zipInfo.zipPath), timeoutMs: 300000 });
     steps.push({ step: uploadCmd, ...upRes });
-    if (upRes.exitCode !== 0) {
+    if (upRes.exitCode !== 0 || (preparedArtifact && remoteReceipt(upRes, uploadCmd).status !== "uploaded")) {
       return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", artifact: zipInfo, steps, warnings };
     }
 
@@ -1775,6 +1818,40 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
         steps,
         warnings,
         nextAction: "TapTap 包体已上传。确认无误后加 --confirm-submit，先复核并预检，无阻塞项再调用 `taptap-cli app submit-review` 提审。"
+      };
+    }
+
+    // 冻结版本发布链路（--release）保持 prepareTapAudit + audit:submit 契约
+    if (preparedArtifact) {
+      try { recheck(); } catch (err) {
+        return { status: "uploaded", code: "RELEASE_STALE", remote: [remoteReceipt(upRes, uploadCmd)],
+          reason: err.message, nextAction: "包体已上传，但复查失败，已停止提审。请在平台核对包体。" };
+      }
+      const auditPayloadFile = path.join(platOutDir, "audit-submit.json");
+      fs.writeFileSync(auditPayloadFile, JSON.stringify({ release_schedule: { kind: "immediate" } }), "utf8");
+      if (platform.id === "taptap-play") {
+        const stopped = prepareTapAudit({
+          upload: upRes, dir: platOutDir, expected: platCfg.expectedH5VersionId,
+          scope: ["--dev-id", devId, "--app-id", appId], recheck, scheduleFile: "@audit-submit.json",
+          run: (args) => runCommandSafe(binPath, args, { cwd: platOutDir, timeoutMs: 120000 })
+        });
+        if (stopped) return stopped;
+      }
+      const subRes = runCommandSafe(
+        binPath,
+        ["audit:submit", "--dev-id", devId, "--app-id", appId, "--data", "@audit-submit.json", "--yes", "--json"],
+        { cwd: platOutDir, timeoutMs: 300000 }
+      );
+      steps.push({ step: "audit:submit", ...subRes });
+      return {
+        platformId: platform.id,
+        name: platform.name,
+        tier: platform.tier,
+        portalUrl: platform.portalUrl,
+        status: subRes.exitCode === 0 ? "submitted" : "failed",
+        artifact: zipInfo,
+        steps,
+        warnings
       };
     }
 
@@ -1870,9 +1947,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
   // 2) Bilibili Toy (verified real toy v0.9.0 flags!)
   if (platform.id === "bilibili-toy") {
     const modeCmd = platCfg.mode === "update" ? "update" : "create";
-    const targetPath = inspection.detectedKind === "h5-web" && inspection.entryFile === "dist/index.html" && !config.entryDir
-      ? path.join(inspection.effectiveRoot, "dist")
-      : inspection.effectiveRoot;
+    const targetPath = preparedArtifact?.payloadDir || canvasTarget?.entryDir || inspection.webRoot || inspection.effectiveRoot;
 
     const args = [modeCmd];
     if (modeCmd === "update" && platCfg.toyId) {
@@ -1907,6 +1982,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       status: res.exitCode === 0 ? (confirmSubmit ? "submitted" : "uploaded") : (needsAuth ? "needs_auth" : "failed"),
       command: `toy ${args.join(" ")}`,
       commandResult: res,
+      ...(canvasTarget && { artifact: zipInfo, adaptation: canvasTarget }),
       warnings,
       nextAction: needsAuth
         ? "请先执行 `toy login` 登录 B 站创作者账号后重试。"
@@ -2137,6 +2213,10 @@ function printHumanDoctor(report) {
 }
 
 function printHumanRunReport(report) {
+  if (report.releaseId) {
+    console.log(`冻结版本: ${report.releaseId}\n${JSON.stringify(report.metadata)}\n${JSON.stringify(report.destinations)}`);
+    if (report.scope) console.log(`确认有效至 ${new Date(report.expiresAt).toISOString()} | --scope ${report.scope}`);
+  }
   console.log(`执行模式: ${report.mode} | execute=${report.execute} | confirmSubmit=${report.confirmSubmit}`);
   console.log(`项目: ${report.inspection.projectDir} (${report.inspection.detectedKind}, ${report.inspection.totalSizeMB} MB)`);
   console.log(`输出目录: ${report.outDir}`);
@@ -2170,6 +2250,8 @@ async function main() {
         "  node publish.mjs plan <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--json]",
         "  node publish.mjs pack <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--open] [--json]",
         "  node publish.mjs run  <projectDir> [--platforms a,b | --preset name] [--config file] [--out dir] [--execute] [--confirm-submit] [--open] [--json]",
+        "  node publish.mjs plan|pack|run <projectDir> --release rel_<id> [--platforms a,b] [--json]",
+        "  正式提交冻结版本: run ... --platforms a,b --execute --confirm-submit --scope <plan.scope>（5 分钟内一次有效）",
         "  node publish.mjs status <outDirOrProjectDir> [--live] [--json]",
         "  node publish.mjs open <outDir>",
         "  node publish.mjs create-taptap-draft <projectDir> --dev-id <id> [--title <name>] [--category casual] [--package-type h5] [--idempotency-key <key>] [--yes] [--json]"
@@ -2177,6 +2259,12 @@ async function main() {
       process.exit(0);
     }
 
+    if (Object.hasOwn(flags, "release") && !["plan", "pack", "run"].includes(command))
+      throw new Error("--release 仅支持 plan、pack、run");
+    if (Object.hasOwn(flags, "scope") || Object.hasOwn(flags, "confirm-scope")) {
+      if (!flags.release || !flags["confirm-submit"] || (Object.hasOwn(flags, "scope") && Object.hasOwn(flags, "confirm-scope")))
+        throw new Error("--scope 仅用于确认冻结版本提交");
+    }
     if (command === "studio") {
       const { startStudioServer } = await import("./studio.mjs");
       const workspaceDir = flags.workspace || positionals[0] || process.cwd();
@@ -2356,18 +2444,84 @@ async function main() {
       const targetDir = positionals[0];
       if (!targetDir) throw new Error("缺少参数 <projectDir>。");
       const absProject = path.resolve(targetDir);
-      const { configPath, data: cfg } = loadProjectConfig(absProject, flags.config);
-      const inspection = inspectProject(absProject, cfg);
-      const selected = selectPlatforms(registry, flags);
+      const frozen = Object.hasOwn(flags, "release");
+      if (frozen && Object.hasOwn(flags, "config") &&
+          path.resolve(flags.config) !== path.join(absProject, "publish.config.json"))
+        throw new Error("冻结版本不允许覆盖 --config");
+      let selected = selectPlatforms(registry, flags);
       const outDir = path.resolve(flags.out || path.join(absProject, "dist-publish"));
-      const execute = command === "run" && Boolean(flags.execute);
+      const execute = command === "run" && Boolean(flags.execute) && !(frozen && flags["dry-run"]);
       const confirmSubmit = execute && Boolean(flags["confirm-submit"]);
+      let release, configPath, cfg, inspection, recheck;
+      function inspect() {
+        ({ configPath, data: cfg } = loadProjectConfig(absProject, flags.config));
+        inspection = inspectProject(absProject, cfg);
+      }
+      if (frozen) {
+        if (flags["confirm-submit"] && (!execute || !flags.platforms || flags["dry-run"]))
+          throw new Error("正式提交需要 run --execute --platforms ... --confirm-submit --scope ...");
+        if (Object.hasOwn(flags, "platforms")) {
+          const list = String(flags.platforms).split(",").map(id => id.trim());
+          if (flags.preset || list.some(id => !id) || new Set(list).size !== list.length)
+            fail("BAD_PLATFORM", "冻结版本请指定不重复的平台列表，不能同时使用预设");
+        }
+        const ids = flags.platforms || flags.preset ? selected.map(p => p.id) : undefined;
+        const prepare = () => {
+          inspect();
+          return prepareRelease(absProject, flags.release, ids, cfg, inspection, execute && !confirmSubmit);
+        };
+        release = confirmSubmit ? confirmRelease(prepare, flags.scope ?? flags["confirm-scope"]) : prepare();
+        if (execute && !confirmSubmit) validateDestinations(release.destinations);
+        recheck = () => {
+          if (prepare().scopeDigest !== release.scopeDigest) fail("RELEASE_STALE", "发布期间目标或产物已变化");
+        };
+        selected = release.prepared.map(t => registry.platforms.find(p => p.id === t.platformId));
+        let parent = outDir;
+        while (!fs.existsSync(parent) && path.dirname(parent) !== parent) parent = path.dirname(parent);
+        const rel = path.relative(fs.realpathSync(store()), fs.realpathSync(parent));
+        if (!path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${path.sep}`))
+          throw new Error("输出目录不能位于冻结缓存内");
+      } else inspect();
+      const canvasRelease = !release && command !== "plan" && selected.some(({ id }) => CANVAS_TARGET_IDS.includes(id))
+        ? readCanvasRelease(inspection)
+        : null;
 
       if (command !== "plan") fs.mkdirSync(outDir, { recursive: true });
 
       const results = [];
       for (const platform of selected) {
-        results.push(await executeForPlatform(platform, { inspection, config: cfg, outRoot: outDir, mode: command, execute, confirmSubmit }));
+        const context = { inspection, config: cfg, outRoot: outDir, mode: command, execute, confirmSubmit, canvasRelease };
+        if (!release) {
+          results.push(await executeForPlatform(platform, context));
+          continue;
+        }
+        const prepared = release.prepared.find(t => t.platformId === platform.id);
+        const base = { name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl,
+          releaseId: release.releaseId, ...prepared };
+        if (!execute || platform.tier !== "A" || prepared.outcome !== "verified") {
+          results.push({ ...base, status: command === "plan" ? "ready" : "packaged" });
+          continue;
+        }
+        if (platform.id === "itch-io" && !confirmSubmit) {
+          results.push({ ...base, status: "ready", nextAction: "需确认后才能更新 itch.io 线上频道。" });
+          continue;
+        }
+        if (results.length) recheck();
+        let finish;
+        try {
+          finish = claimSubmission(release, prepared);
+        } catch (err) {
+          if (err.code !== "ALREADY_SUBMITTED" || selected.length === 1) throw err;
+          results.push({ ...base, status: "blocked", code: err.code, reason: err.message });
+          continue;
+        }
+        let result;
+        try {
+          result = deliveryResult(await executeForPlatform(platform, { ...context, preparedArtifact: prepared.artifact, recheck }));
+        } catch (err) {
+          result = { status: "unknown", code: err.code, reason: err.message, nextAction: "请先核对平台回执。" };
+        }
+        results.push({ ...base, ...result, artifact: prepared.artifact, receipt: finish(result) });
       }
 
       const summary = {
@@ -2378,12 +2532,17 @@ async function main() {
         manualHandoff: results.filter((r) => r.status === "manual_handoff").length,
         ready: results.filter((r) => r.status === "ready").length,
         precheckBlocked: results.filter((r) => r.status === "precheck_blocked").length,
-        blocked: results.filter((r) => ["needs_cli", "needs_auth", "needs_env", "needs_config", "incompatible", "precheck_blocked"].includes(r.status)).length,
-        failed: results.filter((r) => r.status === "failed").length
+        blocked: results.filter((r) => ["needs_cli", "needs_auth", "needs_env", "needs_config", "incompatible", "blocked", "precheck_blocked"].includes(r.status)).length,
+        failed: results.filter((r) => ["failed", "rejected", "unknown"].includes(r.status) ||
+          ["AUDIT_FAILED","BIND_REQUIRED","BIND_CONFLICT","BIND_UNCONFIRMED","REVIEW_REQUIRED","RELEASE_STALE"].includes(r.code)).length
       };
 
       const report = {
         ok: summary.failed === 0,
+        ...(release && { releaseId: release.releaseId, jobId: release.jobId, scopeDigest: release.scopeDigest,
+          projectId: release.projectId, releaseDigest: release.releaseDigest, checkPolicy: release.checkPolicy,
+          ...(command === "plan" && { scope: release.scope, expiresAt: release.expiresAt }),
+          sourceTreeSha256: release.sourceTreeSha256, metadata: release.metadata, destinations: release.destinations }),
         mode: command,
         execute,
         confirmSubmit,
@@ -2409,7 +2568,7 @@ async function main() {
 
     throw new Error(`未知命令 "${command}"，请运行 --help 查看用法。`);
   } catch (err) {
-    if (asJson) console.log(JSON.stringify({ ok: false, error: err.message }, null, 2));
+    if (asJson) console.log(JSON.stringify({ ok: false, code: err.code, error: err.message }, null, 2));
     else console.error(`错误: ${err.message}`);
     process.exit(2);
   }

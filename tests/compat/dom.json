@@ -1,0 +1,238 @@
+{
+  "version": "3.0-100-dom",
+  "platforms": [
+    "itch-io",
+    "taptap-play",
+    "bilibili-toy",
+    "youtube-playables",
+    "crazygames",
+    "telegram-miniapp"
+  ],
+  "samples": [
+    {
+      "id": "dom-lanterns",
+      "title": "暮巷熄灯",
+      "category": "dom",
+      "dir": "runs/eg100/dom-lanterns",
+      "sha256": "3104f8bfd994666017dd43a1cfedd30d099956c236a9580637ccdf3a0f914bdf",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-lookouts",
+      "title": "雪岭哨塔",
+      "category": "dom",
+      "dir": "runs/eg100/dom-lookouts",
+      "sha256": "abbf10e1adb961b02ac1290194628bae340b91c9cbcecc12abce44d276a80f7d",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-courier",
+      "title": "马蹄邮路",
+      "category": "dom",
+      "dir": "runs/eg100/dom-courier",
+      "sha256": "523670ab845cc04d68585985f0ed7db9743be7af100c27a8dd246b8494179ed9",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-typeset",
+      "title": "铅字归位",
+      "category": "dom",
+      "dir": "runs/eg100/dom-typeset",
+      "sha256": "74097f8ec8aa39479c3e89ead8a7ebe993f0e8ffca4e66fa0b5a26ffa4dfd146",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-springs",
+      "title": "山泉分量",
+      "category": "dom",
+      "dir": "runs/eg100/dom-springs",
+      "sha256": "e2b2749f373990e4da24b8946a3cf01c5cbb587b445d572448af370dbfeef1c6",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-ferry",
+      "title": "芦苇渡口",
+      "category": "dom",
+      "dir": "runs/eg100/dom-ferry",
+      "sha256": "6ba13345baec5a6d996c59cb54695a0250664ccd94e0c451dc4e3428e1ad61a7",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-cargo",
+      "title": "云港配载",
+      "category": "dom",
+      "dir": "runs/eg100/dom-cargo",
+      "sha256": "e728c97159028db4e854d76907699509684038cb3723002f9c8f72e39d53d948",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-forge",
+      "title": "符文锻造",
+      "category": "dom",
+      "dir": "runs/eg100/dom-forge",
+      "sha256": "aa5168e9997cd1e2eecb1f1983d6fb862abc0ae7e1c846c79db197502518eece",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-echo",
+      "title": "回声藏书馆",
+      "category": "dom",
+      "dir": "runs/eg100/dom-echo",
+      "sha256": "0c8da54f8ef0ac0cd1fc8a49fd73494255837171f87dc4d78667f37cc32e9773",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-shoal",
+      "title": "浅滩会车",
+      "category": "dom",
+      "dir": "runs/eg100/dom-shoal",
+      "sha256": "fde46cdeb13bb54819c3784c301920357dd12b20878e26be917e4bd8c4e67888",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-bridges",
+      "title": "七桥巡夜",
+      "category": "dom",
+      "dir": "runs/eg100/dom-bridges",
+      "sha256": "2fe4b915ad6e2753734e09cc09b6f43973a6368f8acbf825cb81e275b8fd3361",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-pagoda",
+      "title": "迁塔入海",
+      "category": "dom",
+      "dir": "runs/eg100/dom-pagoda",
+      "sha256": "e9b05eac673aca6312c47608afa372e04e138bb2ea1e5dfc0546190570553e34",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-delta",
+      "title": "三角洲拓荒",
+      "category": "dom",
+      "dir": "runs/eg100/dom-delta",
+      "sha256": "3ae0c2a9ad5702c13af21a318a33cab6f4bb9dc13faf708531f9f2d1897e8d7d",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-cipher",
+      "title": "风物密函",
+      "category": "dom",
+      "dir": "runs/eg100/dom-cipher",
+      "sha256": "9b3e0d8706955d21f659735d4a75b104e2329e5abfbef6fc48cae6aed8922a25",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "dom-beads",
+      "title": "断线珠串",
+      "category": "dom",
+      "dir": "runs/eg100/dom-beads",
+      "sha256": "9baf6a6cdc3ef22b762a5d7d855df110e6a455673d5d77471d94758a41a8c0e2",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    }
+  ]
+}

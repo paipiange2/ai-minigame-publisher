@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import http from "node:http";
+import vm from "node:vm";
+import { inflateRawSync } from "node:zlib";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -29,6 +31,173 @@ function runCli(args, { env = {} } = {}) {
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
+
+async function startTestStudio(t) {
+  const { createStudioServer } = await import("../.agents/skills/easygame/scripts/studio.mjs");
+  const dir = makeTempDir("easygame-studio-test-");
+  const workspace = path.join(dir, "workspace");
+  fs.mkdirSync(workspace);
+  const server = createStudioServer({
+    workspaceDir: workspace,
+    settingsPath: path.join(dir, "settings.json"),
+    credentialsPath: path.join(dir, "credentials.json")
+  });
+  t.after(async () => {
+    await new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const post = (url, data, headers = {}) => fetch(new URL(url, baseUrl), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: baseUrl, ...headers },
+    body: JSON.stringify(data)
+  });
+  return { workspace, baseUrl, post };
+}
+
+function readZipEntry(zip, name) {
+  for (let offset = 0; zip.readUInt32LE(offset) === 0x04034b50;) {
+    const method = zip.readUInt16LE(offset + 8);
+    const length = zip.readUInt32LE(offset + 18);
+    const nameLength = zip.readUInt16LE(offset + 26);
+    const dataStart = offset + 30 + nameLength + zip.readUInt16LE(offset + 28);
+    if (zip.toString("utf8", offset + 30, offset + 30 + nameLength) === name) {
+      const bytes = zip.subarray(dataStart, dataStart + length);
+      assert.ok(method === 0 || method === 8);
+      return (method === 0 ? bytes : inflateRawSync(bytes)).toString("utf8");
+    }
+    offset = dataStart + length;
+  }
+  throw new Error(`ZIP entry missing: ${name}`);
+}
+
+function playCanvasRound(html, expectedSeconds, { youtube = false, sdkAvailable = true } = {}) {
+  const scripts = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)];
+  const rules = scripts.find(([, attrs]) => attrs.includes('id="easygame-rules"'));
+  assert.ok(rules);
+  let tick;
+  let pointerDown;
+  let restart;
+  let frames = 0;
+  const listeners = new EventTarget();
+  const sdkCalls = [];
+  const time = {};
+  const score = {};
+  const stage = {
+    width: 320, height: 420,
+    getContext: () => ({ clearRect() {}, beginPath() {}, arc() {}, fill() {}, fillText() { frames++; } }),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 420 }),
+    addEventListener: (event, handler) => { assert.equal(event, "pointerdown"); pointerDown = handler; }
+  };
+  const nodes = {
+    stage, time, score,
+    "easygame-rules": { textContent: rules[2] },
+    restart: { addEventListener: (event, handler) => { assert.equal(event, "click"); restart = handler; } }
+  };
+  const context = vm.createContext({
+    document: Object.assign(listeners, { getElementById: (id) => nodes[id] }),
+    Event,
+    Math: Object.create(Math, { random: { value: () => 0.5 } }),
+    setInterval(handler, ms) { assert.equal(ms, 1000); tick = handler; return 1; },
+    clearInterval() { tick = null; }
+  });
+  const sdkTag = ' src="https://www.youtube.com/game_api/v1"';
+  if (youtube) assert.equal(scripts[0]?.[1], sdkTag);
+  const recordReady = (method) => {
+    sdkCalls.push({ method, frames, seconds: time.textContent, canPlay: Boolean(pointerDown && restart && tick) });
+  };
+  for (const [, attrs, code] of scripts) {
+    if (attrs === sdkTag) {
+      assert.ok(youtube);
+      if (sdkAvailable) context.ytgame = { game: {
+        firstFrameReady: () => recordReady("firstFrameReady"),
+        gameReady: () => recordReady("gameReady")
+      } };
+    } else if (!attrs.includes('type="application/json"')) {
+      vm.runInContext(code, context, { timeout: 1000 });
+    }
+  }
+  const hitCenter = () => pointerDown({ clientX: 160, clientY: 210 });
+  assert.equal(time.textContent, String(expectedSeconds));
+  hitCenter();
+  assert.equal(score.textContent, "1");
+  for (let second = 0; second < expectedSeconds; second++) tick();
+  assert.equal(time.textContent, "0");
+  assert.equal(tick, null);
+  hitCenter();
+  assert.equal(score.textContent, "1");
+  restart();
+  assert.equal(time.textContent, String(expectedSeconds));
+  assert.equal(score.textContent, "0");
+  assert.deepEqual(sdkCalls, youtube && sdkAvailable ? [
+    { method: "firstFrameReady", frames: 1, seconds: String(expectedSeconds), canPlay: true },
+    { method: "gameReady", frames: 1, seconds: String(expectedSeconds), canPlay: true }
+  ] : []);
+}
+
+test("one Studio gameplay edit reaches and runs in all four Canvas platform ZIPs", async (t) => {
+  const { workspace, baseUrl, post } = await startTestStudio(t);
+  const projectName = "demo-h5";
+  const dir = path.join(workspace, projectName);
+  fs.cpSync(path.join(REPO_ROOT, "examples", projectName), dir, { recursive: true });
+  const sourcePath = path.join(dir, "index.html");
+  const inspect = async () => (await fetch(`${baseUrl}/api/project/inspect?name=${projectName}`)).json();
+  const before = await inspect();
+  assert.equal(before.canvasRules.roundSeconds, 15);
+  playCanvasRound(await (await fetch(before.previewUrl)).text(), 15);
+  const edited = await post("/api/project/customize", { projectName, roundSeconds: 23 });
+  assert.equal(edited.status, 200);
+  assert.equal((await edited.json()).canvasRules.roundSeconds, 23);
+  const source = fs.readFileSync(sourcePath, "utf8");
+  const sourceSha256 = crypto.createHash("sha256").update(source).digest("hex");
+  playCanvasRound(await (await fetch((await inspect()).previewUrl)).text(), 23);
+
+  const presentations = {
+    "itch-io": "embedded-html5", "taptap-play": "mobile-safe-area", "bilibili-toy": "compact-toy", "youtube-playables": "youtube-embedded"
+  };
+  const platforms = before.canvasTargets;
+  assert.deepEqual(new Set(platforms), new Set(Object.keys(presentations)));
+  const packed = await (await post("/api/publish", { projectName, platforms, action: "pack" })).json();
+  assert.equal(packed.ok, true);
+  assert.equal(packed.report.summary.packaged, 4);
+  assert.deepEqual(new Set(packed.report.results.map(({ platformId }) => platformId)), new Set(platforms));
+  const zipDigests = new Set();
+  for (const { platformId, status, artifact, adaptation, manifestPath, warnings } of packed.report.results) {
+    assert.equal(status, "packaged");
+    assert.equal(adaptation.sourceSha256, sourceSha256);
+    assert.equal(adaptation.rules.roundSeconds, 23);
+    const zip = fs.readFileSync(artifact.zipPath);
+    const html = readZipEntry(zip, "index.html");
+    assert.ok(html.includes(`<meta name="easygame-target" content="${platformId}">`));
+    assert.ok(html.includes(`data-easygame-presentation="${presentations[platformId]}"`));
+    assert.equal(crypto.createHash("sha256").update(html).digest("hex"), adaptation.entrySha256);
+    assert.equal(fs.readFileSync(path.join(adaptation.entryDir, "index.html"), "utf8"), html);
+    assert.deepEqual(JSON.parse(fs.readFileSync(manifestPath, "utf8")).adaptation, adaptation);
+    if (platformId === "bilibili-toy") assert.ok(Buffer.byteLength(html) <= 1024 * 1024);
+    const youtube = platformId === "youtube-playables";
+    if (youtube) {
+      assert.deepEqual(adaptation.sdk, {
+        url: "https://www.youtube.com/game_api/v1",
+        readyCallbacks: ["ytgame.game.firstFrameReady", "ytgame.game.gameReady"]
+      });
+      assert.ok(!warnings.some((warning) => warning.includes("ytgame")));
+      playCanvasRound(html, 23, { youtube, sdkAvailable: false });
+    } else {
+      assert.equal(adaptation.sdk, undefined);
+      assert.ok(!html.includes("youtube.com/game_api"));
+    }
+    zipDigests.add(crypto.createHash("sha256").update(zip).digest("hex"));
+    playCanvasRound(html, 23, { youtube });
+  }
+  assert.equal(zipDigests.size, 4);
+  assert.equal(fs.readFileSync(sourcePath, "utf8"), source);
+  assert.equal((await post("/api/project/restore", { projectName })).status, 200);
+  assert.equal((await inspect()).canvasRules.roundSeconds, 15);
+});
 
 test("list --json returns all 18 platforms and 9 presets", () => {
   const res = runCli(["list", "--json"]);
@@ -260,6 +429,131 @@ test("OpenGame project auto-detection extracts title/summary, flags cover.webp, 
   }
 });
 
+test("Studio preview is isolated and formal submission requires a fresh confirmation for the same release", async (t) => {
+  const { workspace, baseUrl, post } = await startTestStudio(t);
+  for (const name of ["demo", "other"]) {
+    const dir = path.join(workspace, name);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "index.html"), "<!doctype html><title>Demo</title>");
+    fs.writeFileSync(path.join(dir, "publish.config.json"), JSON.stringify({ title: "Saved title", version: "1.2.3" }));
+  }
+  const input = { projectName: "demo", platforms: ["crazygames"] };
+  const inspected = await (await fetch(`${baseUrl}/api/project/inspect?name=demo`)).json();
+  const previewOrigin = new URL(inspected.previewUrl).origin;
+  assert.notEqual(previewOrigin, baseUrl);
+  const preview = await fetch(inspected.previewUrl);
+  assert.equal(preview.status, 200);
+  assert.match(preview.headers.get("content-security-policy"), /sandbox allow-scripts/);
+  assert.match(await preview.text(), /<title>Demo<\/title>/);
+  assert.equal((await fetch(new URL(new URL(inspected.previewUrl).pathname, baseUrl))).status, 404);
+  assert.equal((await fetch(`${previewOrigin}/api/state`)).status, 404);
+  assert.equal((await post(`${previewOrigin}/api/publish`, input)).status, 405);
+  assert.equal((await post("/api/publish", input, { Origin: previewOrigin })).status, 403);
+  assert.equal((await post("/api/publish/prepare", input, { Origin: previewOrigin })).status, 403);
+  assert.equal((await post("/api/publish", input, { "Content-Type": "text/plain" })).status, 415);
+
+  const prepare = async () => {
+    const response = await post("/api/publish/prepare", input);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  // A manual ZIP platform exercises the complete submission flow without remote calls.
+  const submit = (confirmationToken, overrides = {}) => post("/api/publish", {
+    ...input, action: "submit", confirmationToken, ...overrides
+  });
+  assert.equal((await submit()).status, 409);
+  assert.equal((await submit((await prepare()).confirmationToken, { platforms: ["crazygames", "wechat-minigame"] })).status, 409);
+  assert.equal((await submit((await prepare()).confirmationToken, { projectName: "other" })).status, 409);
+
+  const stale = await prepare();
+  const configFile = path.join(workspace, "demo", "publish.config.json");
+  fs.writeFileSync(configFile, JSON.stringify({ title: "Saved title", version: "1.2.4" }));
+  assert.equal((await submit(stale.confirmationToken)).status, 409);
+  assert.equal(fs.existsSync(path.join(workspace, "demo", "dist-publish")), false);
+
+  const fresh = await prepare();
+  assert.equal(fresh.details.title, "Saved title");
+  assert.equal(fresh.details.version, "1.2.4");
+  assert.deepEqual(fresh.details.platforms.map(({ id }) => id), input.platforms);
+  const result = await (await submit(fresh.confirmationToken)).json();
+  assert.equal(result.ok, true);
+  assert.equal(result.report.confirmSubmit, true);
+  assert.equal(result.report.results[0].status, "packaged");
+  assert.equal(new URL(result.launchpadUrl).origin, previewOrigin);
+  assert.equal((await submit(fresh.confirmationToken)).status, 409);
+});
+
+test("Studio previews dist and configured HTML entries with relative assets and packs the same files", async (t) => {
+  const { workspace, baseUrl, post } = await startTestStudio(t);
+  for (const [name, folder, entryDir] of [["group/dist-game", "dist"], ["configured", "build output", "build output"], ["nested-dist", "build/dist", "build"]]) {
+    const projectDir = path.join(workspace, name);
+    const webDir = path.join(projectDir, folder);
+    fs.mkdirSync(path.join(webDir, "assets"), { recursive: true });
+    fs.writeFileSync(path.join(webDir, "index.html"), '<!doctype html><title>Build</title><script type="module" src="./assets/game.js"></script>');
+    fs.writeFileSync(path.join(webDir, "assets", "game.js"), "export const playable = true;");
+    fs.writeFileSync(path.join(projectDir, "source-only.txt"), "outside the build");
+    if (entryDir) fs.writeFileSync(path.join(projectDir, "publish.config.json"), JSON.stringify({ entryDir }));
+
+    const inspection = await (await fetch(`${baseUrl}/api/project/inspect?name=${encodeURIComponent(name)}`)).json();
+    const page = await fetch(inspection.previewUrl);
+    assert.equal(page.status, 200);
+    const [, scriptSrc] = (await page.text()).match(/src="([^"]+)"/);
+    const script = await fetch(new URL(scriptSrc, page.url));
+    assert.equal(script.status, 200, `Relative asset from ${page.url}: ${script.url}`);
+    assert.match(script.headers.get("content-type"), /javascript/);
+    assert.equal(await script.text(), "export const playable = true;");
+
+    const pack = await (await post("/api/publish", { projectName: name, platforms: ["crazygames"] })).json();
+    assert.equal(pack.ok, true);
+    const zip = fs.readFileSync(pack.report.results[0].artifact.zipPath);
+    assert.ok(zip.includes(Buffer.from("assets/game.js")));
+    assert.equal(zip.includes(Buffer.from("dist/index.html")), false);
+    assert.equal(zip.includes(Buffer.from("source-only.txt")), false);
+  }
+});
+
+test("Studio restores original publish fields while keeping later platform and cover settings", async (t) => {
+  const { workspace, baseUrl, post } = await startTestStudio(t);
+  const dir = path.join(workspace, "demo");
+  fs.mkdirSync(dir);
+  const originalHtml = "<!doctype html><html><head><title>Original HTML</title></head><body>Game</body></html>";
+  fs.writeFileSync(path.join(dir, "index.html"), originalHtml);
+  const configFile = path.join(dir, "publish.config.json");
+  const original = { title: "Original publish title", summary: "Original summary", version: "1.2.0" };
+  fs.writeFileSync(configFile, JSON.stringify(original));
+  for (const title of ["First edit", "Second edit"]) {
+    const changed = await post("/api/project/customize", {
+      projectName: "demo", title, summary: "New summary", version: "2.0.0", accentColor: "#ff00aa", bannerText: "New banner"
+    });
+    assert.equal(changed.status, 200);
+  }
+  const later = { platforms: { "itch-io": { target: "creator/new-game" } }, cover: "cover.png" };
+  fs.writeFileSync(configFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(configFile, "utf8")), ...later }));
+  const restored = await (await post("/api/project/restore", { projectName: "demo" })).json();
+  assert.equal(restored.restoredPublishFields, true);
+  assert.equal(fs.readFileSync(path.join(dir, "index.html"), "utf8"), originalHtml);
+  const inspected = await (await fetch(`${baseUrl}/api/project/inspect?name=demo`)).json();
+  assert.deepEqual(inspected.config, { ...original, ...later });
+  const prepared = await (await post("/api/publish/prepare", { projectName: "demo", platforms: ["crazygames"] })).json();
+  assert.equal(prepared.details.title, original.title);
+});
+
+test("Studio preserves publish metadata when a legacy backup has no original fields", async (t) => {
+  const { workspace, post } = await startTestStudio(t);
+  const dir = path.join(workspace, "legacy");
+  const backup = path.join(dir, ".studio-backup");
+  fs.mkdirSync(backup, { recursive: true });
+  fs.writeFileSync(path.join(backup, "index.html"), "<!doctype html><title>Original game</title>");
+  fs.writeFileSync(path.join(dir, "index.html"), "<!doctype html><title>Edited game</title>");
+  const configFile = path.join(dir, "publish.config.json");
+  fs.writeFileSync(configFile, JSON.stringify({ title: "Already edited" }));
+  assert.equal((await post("/api/project/customize", { projectName: "legacy", title: "Second edit" })).status, 200);
+  const restored = await (await post("/api/project/restore", { projectName: "legacy" })).json();
+  assert.equal(restored.restoredPublishFields, false);
+  assert.match(fs.readFileSync(path.join(dir, "index.html"), "utf8"), /Original game/);
+  assert.equal(JSON.parse(fs.readFileSync(configFile, "utf8")).title, "Second edit");
+});
+
 test("Studio HTTP server supports curated catalog, no-LLM customize/cover/restore, masked LLM config, and publish pack", async () => {
   const { createStudioServer, migrateLegacyUserData } = await import("../.agents/skills/easygame/scripts/studio.mjs");
   const tmpWs = makeTempDir("amp-studio-ws-");
@@ -313,7 +607,8 @@ test("Studio HTTP server supports curated catalog, no-LLM customize/cover/restor
     assert.equal(cust.ok, true);
     assert.equal(cust.hasBackup, true);
 
-    const prevHtml = await (await fetch(`${baseUrl}/preview/demo-opengame/index.html`)).text();
+    const inspected = await (await fetch(`${baseUrl}/api/project/inspect?name=demo-opengame`)).json();
+    const prevHtml = await (await fetch(inspected.previewUrl)).text();
     assert.ok(prevHtml.includes("<title>霓虹改版 3D</title>"));
     assert.ok(prevHtml.includes("原创改版"));
 
@@ -339,7 +634,7 @@ test("Studio HTTP server supports curated catalog, no-LLM customize/cover/restor
     const cgZip = fs.readFileSync(pub.report.results[0].artifact.zipPath);
     assert.equal(cgZip.includes(Buffer.from(".studio-backup", "utf8")), false);
 
-    const lpRes = await fetch(`${baseUrl}${pub.launchpadUrl}`);
+    const lpRes = await fetch(pub.launchpadUrl);
     assert.equal(lpRes.status, 200);
     assert.ok((await lpRes.text()).includes("霓虹改版 3D"));
 
@@ -350,6 +645,8 @@ test("Studio HTTP server supports curated catalog, no-LLM customize/cover/restor
       body: JSON.stringify({ projectName: "demo-opengame" })
     })).json();
     assert.equal(rest.ok, true);
+    assert.equal(rest.restoredPublishFields, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(gameDir, "publish.config.json"), "utf8")), { cover: "cover.png" });
     assert.ok(fs.readFileSync(path.join(gameDir, "index.html"), "utf8").includes("<title>Orig</title>"));
 
     // 7. Optional LLM config: key is persisted locally & strictly masked in API responses

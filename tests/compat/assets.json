@@ -1,0 +1,148 @@
+{
+  "version": "3.0-100-assets",
+  "platforms": [
+    "itch-io",
+    "taptap-play",
+    "bilibili-toy",
+    "youtube-playables",
+    "crazygames",
+    "telegram-miniapp"
+  ],
+  "samples": [
+    {
+      "id": "assets-ridge",
+      "title": "风脊索道",
+      "category": "assets",
+      "dir": "runs/eg100/assets-ridge",
+      "sha256": "4e5248fdbd26a671ad1a4cc270d8753ae527bbcab7a20b35366f0be12dcb359f",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "assets-duel",
+      "title": "石兽山门",
+      "category": "assets",
+      "dir": "runs/eg100/assets-duel",
+      "sha256": "11a2d04aad2e9c61e4ebc76ddd7cf07b7b7705af9af76b0340e1127156eabfab",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "assets-sonar",
+      "title": "蓝湾潜探",
+      "category": "assets",
+      "dir": "runs/eg100/assets-sonar",
+      "sha256": "084317480373ff2c7d5c2ef43fb2ab7b7c4f32bdf93e54cc06c7ed47877ed634",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "assets-thread",
+      "title": "日月星织",
+      "category": "assets",
+      "dir": "runs/eg100/assets-thread",
+      "sha256": "ad6043c22e180f38fc10e6126554c01a1d3c0ce742e230bdd992c89af4758ee1",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "assets-barge",
+      "title": "苇河摆渡",
+      "category": "assets",
+      "dir": "runs/eg100/assets-barge",
+      "sha256": "3856b33267ae6643504859495bee0f3a5a80a94dc3c44b450391c8fd4a575a6b",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "assets-lamps",
+      "title": "守夜灯阵",
+      "category": "assets",
+      "dir": "runs/eg100/assets-lamps",
+      "sha256": "3b6cb07e195dad14390831bf992123ba9194f75e69a84b92c574cec8d7dd652b",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "assets-measure",
+      "title": "露水花房",
+      "category": "assets",
+      "dir": "runs/eg100/assets-measure",
+      "sha256": "c88ecc68d2202f8383f658f60b777ae3d44c444326048e4843c53304e583aa56",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "assets-jump",
+      "title": "溪石换岸",
+      "category": "assets",
+      "dir": "runs/eg100/assets-jump",
+      "sha256": "fd37d17cb5e630ee2806153ed19cb56508d0fc4c78f3c25edb63956fa11f0215",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    },
+    {
+      "id": "assets-mirrors",
+      "title": "折光塔台",
+      "category": "assets",
+      "dir": "runs/eg100/assets-mirrors",
+      "sha256": "8b196c64dd473c5d6f0055df87bfa04194eabf400300a76e62f8cb0512a22588",
+      "matrix": [
+        "support",
+        "support",
+        "support",
+        "support",
+        "support",
+        "support"
+      ]
+    }
+  ]
+}

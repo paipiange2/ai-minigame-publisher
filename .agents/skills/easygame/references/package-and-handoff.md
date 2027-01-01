@@ -26,6 +26,7 @@
 ### 3. YouTube Playables Builder (`youtube-playables`)
 - 校验 `index.html` 是否引用了官方 Playables SDK（如 `ytgame` / `firstFrameReady` / `gameReady`），若未检测到则显式输出 warning（不静默假装已接入）。
 - 强制扫描 `http://` / `https://` 外部资源链接并列出告警（YouTube Playables 要求资源本地化、禁止未授权外网请求）。
+- Studio 的单页 Canvas 示例会在游戏代码之前载入[官方 SDK](https://developers.google.com/youtube/gaming/playables/reference/getting_started)（无需将 SDK 文件打进 ZIP），并在游戏画好首帧且可交互时顺序调用两项就绪 API。提交前用 [Playables SDK Test Suite](https://developers.google.com/youtube/gaming/playables/test_suite) 验证。
 - 检查总包体（建议首包/总包 <= 30 MB），产出合规 ZIP 供 Playables Developer Portal 上传。
 
 ### 4. Google Playground (`google-playground`)

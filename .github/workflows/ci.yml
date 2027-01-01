@@ -4,6 +4,13 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OPTIONAL_TOOLS: acorn@8.15.0 eslint-scope@8.4.0 playwright-core@1.61.1
 
 jobs:
   verify:
@@ -21,13 +28,21 @@ jobs:
       - name: Syntax check scripts
         shell: bash
         run: |
-          node --check .agents/skills/easygame/scripts/publish.mjs
-          node --check .agents/skills/easygame/scripts/studio.mjs
-          node --check .agents/skills/easygame/scripts/package-skill.mjs
+          shopt -s globstar
+          for script in .agents/skills/easygame/scripts/**/*.mjs scripts/**/*.mjs; do
+            node --check "$script"
+          done
+
+      - name: Install and exercise the ZIP without optional tools
+        run: node scripts/check-install.mjs
+
+      - name: Install optional parsers and browser client
+        shell: bash
+        run: npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund $OPTIONAL_TOOLS
 
       - name: Run unit tests (node:test)
         shell: bash
-        run: node --test tests/publish.test.mjs
+        run: node --test tests/*.test.mjs
 
       - name: Verify CLI list, doctor, scan, inspect, and pack on demo game
         shell: bash
@@ -38,12 +53,70 @@ jobs:
           node .agents/skills/easygame/scripts/publish.mjs inspect examples/demo-h5 --json
           node .agents/skills/easygame/scripts/publish.mjs pack examples/demo-h5 --preset all --out ./tmp-ci-out
 
-      - name: Verify generated launchpad and skill archive
+      - name: Verify generated launchpad
         shell: bash
         run: |
           test -f ./tmp-ci-out/launchpad.html
           test -f ./tmp-ci-out/publish-report.json
-          node .agents/skills/easygame/scripts/package-skill.mjs
-          test -f ./dist/easygame-skill.zip
-          node -e 'const fs=require("fs"); const b=fs.readFileSync("./dist/easygame-skill.zip"); if(b.readUInt32LE(0)!==0x04034b50) process.exit(1); if(!b.includes("easygame/SKILL.md")) process.exit(1); console.log("Skill zip verified:", b.length, "bytes");'
           rm -rf ./tmp-ci-out
+
+  adapt-browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      EASYGAME_REQUIRE_BROWSER: "1"
+      EASYGAME_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Chromium for V3 interaction tests
+        shell: bash
+        run: |
+          npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund $OPTIONAL_TOOLS
+          node node_modules/playwright-core/cli.js install chromium --only-shell
+      - name: Replay the packaged game in Chromium
+        shell: bash
+        run: |
+          node --test tests/adapt-browser.test.mjs tests/adapt-repair.test.mjs tests/adapt-compact.test.mjs tests/adapt-audit.test.mjs tests/adapt-reference.test.mjs tests/adapt-type-context.test.mjs
+          node scripts/check-install.mjs
+          node scripts/check-saves.mjs
+          node scripts/check-save-races.mjs
+          node scripts/check-save-migration.mjs
+      - name: Smoke-test four games on six platforms
+        if: github.event_name != 'workflow_dispatch'
+        run: node scripts/compat.mjs
+      - name: Verify all frozen games on six platforms without AI
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          python scripts/corpus/fetch.py
+          node scripts/compat100.mjs ci
+          node scripts/deep-replay.mjs --verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-compatibility-${{ matrix.os }}
+          path: |
+            runs/compat-*/report.json
+            runs/compat-*/progress.ndjson
+            runs/compat100-ci.json
+            runs/deep-*/report.json
+            runs/deep-*/jobs/**/replay.json
+            runs/saves-*/report.json
+            runs/saves-*/verifications/**/replay.json
+            runs/saves-*/jobs/**/baseline/replay.json
+            runs/save-races-*/report.json
+            runs/save-races-*/jobs/**/baseline/replay.json
+            runs/save-races-*/verifications/**/replay.json
+            runs/migration-*/report.json
+            runs/migration-*/jobs/**/baseline/replay.json
+            runs/migration-*/jobs/**/targets/**/evidence/replay.json
+            runs/migration-*/jobs/**/targets/**/evidence/sdk-offline/replay.json
+            runs/migration-*/verifications/**/replay.json
+            runs/migration-*/verifications/**/sdk-offline/replay.json

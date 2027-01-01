@@ -5,3 +5,9 @@
 *.md text eol=lf
 *.yml text eol=lf
 *.ps1 text eol=crlf
+examples/demo-h5/index.html text eol=lf
+tests/fixtures/**/*.html text eol=lf
+tests/fixtures/**/*.js text eol=lf
+tests/fixtures/**/*.css text eol=lf
+tests/fixtures/**/*.svg text eol=lf
+tests/fixtures/**/*.json text eol=lf

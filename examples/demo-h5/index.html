@@ -22,19 +22,21 @@
 <body>
   <div class="hud">
     <div>得分: <strong id="score">0</strong></div>
-    <div>剩余: <strong id="time">15</strong>s</div>
+    <div>剩余: <strong id="time"></strong>s</div>
   </div>
   <canvas id="stage" width="320" height="420"></canvas>
   <button id="restart">重新开始</button>
+<script type="application/json" id="easygame-rules">{"roundSeconds":15}</script>
 <script>
 const canvas = document.getElementById("stage");
 const ctx = canvas.getContext("2d");
 const scoreEl = document.getElementById("score");
 const timeEl = document.getElementById("time");
 const restartBtn = document.getElementById("restart");
+const { roundSeconds } = JSON.parse(document.getElementById("easygame-rules").textContent);
 
 let score = 0;
-let timeLeft = 15;
+let timeLeft = 0;
 let playing = true;
 let timerId = null;
 const star = { x: 160, y: 210, r: 26 };
@@ -66,10 +68,10 @@ function draw() {
 
 function startGame() {
   score = 0;
-  timeLeft = 15;
+  timeLeft = roundSeconds;
   playing = true;
   scoreEl.textContent = "0";
-  timeEl.textContent = "15";
+  timeEl.textContent = String(timeLeft);
   spawn();
   draw();
   clearInterval(timerId);
@@ -99,6 +101,7 @@ canvas.addEventListener("pointerdown", (e) => {
 
 restartBtn.addEventListener("click", startGame);
 startGame();
+document.dispatchEvent(new Event("easygame:ready"));
 </script>
 </body>
 </html>

@@ -2,6 +2,8 @@
 
 **简体中文** | [English](./README.en.md) | [在线预览 / 平台选择器](https://paipiange2.github.io/easygame/) | [更名与更新日志](./CHANGELOG.md) | [Linux.do](https://linux.do/t/topic/3433653)
 
+**V3.1 预览版**：[六端适配、AI 修复与冻结发布](.agents/skills/easygame/references/adapt-v3.md) · [开发进度](docs/easygame-v3-progress.md) · [兼容性实测](docs/easygame-compatibility.md)。从本仓库运行；下方稳定版的 17 个发布入口与六端代码适配是不同能力。
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/Node.js-18%2B-blue.svg)](#环境要求与安全说明)
 [![Online](https://img.shields.io/badge/Online-GitHub%20Pages-0ea5e9.svg)](https://paipiange2.github.io/easygame/)
@@ -163,6 +165,16 @@ node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bi
 # 经人工确认后正式提审/上线
 node ~/.agents/skills/easygame/scripts/publish.mjs run ./my-game --platforms "bilibili-toy,taptap-play,douyin-xiaozhan" --execute --confirm-submit
 ```
+
+要体验「改一次玩法，构建四个平台包」，在仓库根目录运行：
+
+```bash
+node .agents/skills/easygame/scripts/publish.mjs studio --workspace ./examples
+```
+
+在 Studio 选中「极速点星」示例，把「每局时长」从 15 改成 23，再点「构建四个平台适配包」。按钮会先保存改动，再为 itch.io、TapTap Play、Bilibili Toy 和 YouTube Playables 生成独立 ZIP，放在 `examples/demo-h5/dist-publish/` 下。可解压 ZIP 后打开根目录的 `index.html` 试玩；各平台的 `manifest.json` 记录时长和同一份源码的摘要。构建本身不需要账号或上传工具。
+
+YouTube 包在游戏代码之前加载[官方 SDK](https://developers.google.com/youtube/gaming/playables/reference/getting_started)，首帧绘制完成且可以操作时依次调用 `firstFrameReady()` 和 `gameReady()`。SDK 加载失败时仍可在本地试玩；提交前请用 [Playables SDK Test Suite](https://developers.google.com/youtube/gaming/playables/test_suite) 验证实际平台集成。
 
 ---
 

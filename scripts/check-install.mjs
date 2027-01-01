@@ -10,7 +10,13 @@ fs.mkdirSync(runs, { recursive: true });
 const cwd = fs.mkdtempSync(path.join(runs, "install-"));
 const profile = path.join(cwd, "fresh user");
 const skill = ".agents/skills/easygame";
+const defaultBrowsersPath = process.env.PLAYWRIGHT_BROWSERS_PATH || (
+  process.platform === "linux" && process.env.HOME ? path.join(process.env.HOME, ".cache", "ms-playwright")
+    : process.platform === "darwin" && process.env.HOME ? path.join(process.env.HOME, "Library", "Caches", "ms-playwright")
+    : null
+);
 const env = { ...process.env, USERPROFILE: profile, HOME: profile, NO_OPEN_STUDIO: "1",
+  ...(defaultBrowsersPath && fs.existsSync(defaultBrowsersPath) ? { PLAYWRIGHT_BROWSERS_PATH: defaultBrowsersPath } : {}),
   CI: "true", TMP: cwd, TEMP: cwd, TMPDIR: cwd, EASYGAME_ADAPT_HOME: path.join(cwd, "store") };
 function run(command, args, codes = [0]) {
   const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 90000, windowsHide: true });
@@ -25,7 +31,8 @@ fs.cpSync(path.join(root, skill), path.join(cwd, skill), { recursive: true });
 run(process.execPath, [`${skill}/scripts/package-skill.mjs`]);
 const zip = "dist/easygame-skill.zip";
 if (process.platform === "win32") {
-  run("tar.exe", ["-xf", zip]);
+  const sysTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  run(fs.existsSync(sysTar) ? sysTar : "tar.exe", ["-xf", zip]);
   run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
     "-File", "easygame/scripts/install-global.ps1"]);
 } else {

@@ -80,6 +80,12 @@ jobs:
         run: |
           npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund $OPTIONAL_TOOLS
           node node_modules/playwright-core/cli.js install chromium --only-shell
+      - name: Enable Chromium sandbox userns and CJK fonts on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
       - name: Replay the packaged game in Chromium
         shell: bash
         run: |

@@ -311,6 +311,15 @@ node "$scripts/adapt.mjs" build $game --platforms youtube-playables --ai migrate
 - **验证与发布边界**：`build` 与 `verify` 均对同一份封存 `game.zip` 执行残留浏览器 DOM/Web API 扫描（零容忍 `document.*`/`window.addEventListener`/`localStorage` 等，违者报 `WECHAT_RESIDUAL_DOM`）、包体门禁、隔离 Node VM `wx` 运行时模拟（验证首屏绘制、点击、拖拽、倒计时结算、前后台暂停恢复、画布内重开无重复循环与跨重启 `wx.setStorageSync` 存档）以及可选微信开发者工具 CLI 校验（通过 `EASYGAME_WECHAT_CLI` 或标准安装路径探测）。缺少开发者工具 CLI 时 `checks.official` 诚实记为 `not_run`，有 CLI 通过时记为 `devtools_cli_passed`；无论是否有 CLI，真机结论均单独记录为 `deviceValidation: "not_verified"` 且产物保持 `candidate`，不冒充可直接上线。
 - **复现命令**：`node scripts/check-wechat.mjs --verify` 与 `node --test tests/adapt-wechat.test.mjs`。
 
+## 小红书小工具无网严格 CSP 容器迁移（`xiaohongshu-widget`）
+
+`xiaohongshu-widget` 为专用迁移目标，不在默认六端 H5 列表内，按需通过 `--platforms xiaohongshu-widget`（或在 Studio 勾选「小红书小工具」）显式启用。构建前保持原工程只读。
+
+- **准入阻断**：阻断非 H5 工程（`H5_ENTRY_REQUIRED`）、`<iframe>/<object>`（`XHS_IFRAME_UNSUPPORTED`）、`<base href>`（`XHS_BASE_HREF_FORBIDDEN`）、`javascript:` URI（`XHS_JAVASCRIPT_URI`）、WebAssembly（`XHS_WASM_UNSUPPORTED`）、`eval / new Function`（`XHS_DYNAMIC_CODE_EXEC`）、外链脚本或样式（`XHS_EXTERNAL_SCRIPT_FORBIDDEN`）、动态 `import()`（`XHS_DYNAMIC_IMPORT_UNSUPPORTED`）及超限包体（单文件 > 10 MiB / 解压 > 30 MiB / ZIP > 10 MiB）。
+- **自动改写**：静态打包本地多文件 ES Module（`<script type="module">` 与相对 `import`/`export`）为经典 IIFE 脚本（`<script src="./xhs-bundle-N.js" defer>`）并清理不再引用的裸 ESM 源文件；外置内联经典 `<script>` 与 HTML 行内事件（`onclick=` 等转为 `addEventListener` 外部脚本）；移除自定义 CSP `<meta>` 与构建元数据（`.map`、`tsconfig.json` 等）；改写本地根绝对路径为相对路径。
+- **验证与发布边界**：`build` 与 `verify` 均对同一份封存 `game.zip` 执行静态审计与无网严格 CSP Chromium 回放（响应头强制 `script-src 'self'`、拦截全部外网与 WebSocket、监听 `securitypolicyviolation` 并以 `XHS_CSP_VIOLATION` 阻断违规）。本地回放通过记为 `environment: "xhs-offline-csp"`、`outcome: "candidate"`、`deviceValidation: "not_verified"`；预览可复用冻结 ZIP 直推 `redapp preview`，正式提审仍须扫码真机确认（`--xhs-preview-confirmed`）。
+- **复现命令**：`node scripts/check-xiaohongshu.mjs --verify` 与 `node --test tests/adapt-xiaohongshu.test.mjs`。
+
 ## 核对冻结版本
 
 ```powershell

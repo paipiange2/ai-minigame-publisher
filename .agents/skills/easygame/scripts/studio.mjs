@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { createPublishJobs, xhsPreview } from './publish-jobs.mjs';
 import { VERSION, repairEnvironment } from './publish-health.mjs';
 import { publishDigest, inspectProject, loadProjectConfig } from "./publish.mjs";
-import { diagnoseProject } from "./project-doctor.mjs";
+import { diagnoseProject, buildDoctorFixPrompt } from "./project-doctor.mjs";
 import { createAdaptApi } from "./adapt/studio-api.mjs";
 import { prepareRelease } from "./adapt/release.mjs";
 import { validateDestinations } from "./adapt/delivery.mjs";
@@ -1519,7 +1519,7 @@ export function createStudioServer({
       }
 
       if (req.method === "GET" && pathname === "/api/doctor/project") {
-        const projectName = reqUrl.searchParams.get("projectName");
+        const projectName = reqUrl.searchParams.get("projectName") ?? reqUrl.searchParams.get("name") ?? "";
         const projDir = resolveProjectByName(absWorkspace, projectName);
         const registry = readJsonClean(PLATFORMS_PATH);
         const rawPlatforms = (reqUrl.searchParams.get("platforms") || "")
@@ -1528,7 +1528,9 @@ export function createStudioServer({
           .filter(Boolean);
         const platforms = rawPlatforms.length ? publishPlatforms(rawPlatforms) : registry.platforms;
         const report = diagnoseProject({ projectDir: projDir, platforms, registry });
-        return sendJson(res, 200, { ok: true, report });
+        report.version = VERSION;
+        const aiFixPrompt = buildDoctorFixPrompt(report);
+        return sendJson(res, 200, { ok: true, projectName, report, aiFixPrompt });
       }
 
       if (req.method === 'POST' && pathname === '/api/environment/repair') {

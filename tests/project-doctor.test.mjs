@@ -440,3 +440,157 @@ test("Studio GET /api/doctor/project runs read-only diagnostics inside workspace
     fs.rmSync(ws, { recursive: true, force: true });
   }
 });
+
+function makeMinimalPng(width, height) {
+  const buf = Buffer.alloc(24);
+  buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write("IHDR", 12, "ascii");
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  return buf;
+}
+
+test("PR3 Douyin specialized rules detect free-text inputs, landscape Feed button conflict, legacy SDK, and >4MiB first package", () => {
+  const tmp = makeTempDir("amp-doctor-dy-deep-");
+  try {
+    fs.mkdirSync(path.join(tmp, "scenes"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, "openplay.json"),
+      JSON.stringify({ feedOrientation: "landscape", deviceOrientation: "landscape", customDetailEntryButton: true }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(tmp, "index.html"),
+      [
+        "<!doctype html><html><body>",
+        "<canvas></canvas>",
+        '<input type="text" placeholder="name">',
+        '<input type="hidden" value="ok">',
+        '<textarea id="bio"></textarea>',
+        '<div contenteditable="true">edit</div>',
+        '<div contenteditable="false">readonly</div>',
+        '<script src="./scenes/feed.js"></script>',
+        "</body></html>"
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(tmp, "scenes", "feed.js"),
+      [
+        "dy.deferFeedReady();",
+        "dy.enterDetail();",
+        "tt.getSystemInfoSync();",
+        "openplay.startGame();",
+        'const name = window.prompt("昵称");',
+        "console.log(name);"
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(path.join(tmp, "scenes", "detail.js"), "console.log('detail');", "utf8");
+    fs.writeFileSync(path.join(tmp, "big.bin"), Buffer.alloc(4 * 1024 * 1024 + 1024, 0x11));
+
+    const res = runCli(["doctor", "--project", tmp, "--platforms", "douyin-xiaozhan", "--json"]);
+    assert.equal(res.exitCode, 0);
+    const report = JSON.parse(res.stdout);
+    const freeInputs = report.findings.filter((f) => f.id === "DOUYIN_FREE_TEXT_INPUT_FORBIDDEN");
+    assert.equal(freeInputs.length, 4); // text input, textarea, contenteditable=true, window.prompt()
+    const landscape = report.findings.filter((f) => f.id === "DOUYIN_LANDSCAPE_FEED_BUTTON_CONFLICT");
+    assert.equal(landscape.length, 2); // openplay.json + dy.enterDetail()
+    assert.ok(report.findings.some((f) => f.id === "DOUYIN_DIRECT_HOST_OR_LEGACY_SDK" && f.severity === "warning"));
+    assert.ok(report.findings.some((f) => f.id === "DOUYIN_FIRST_PACKAGE_OVER_4MB" && f.severity === "warning"));
+    assert.equal(report.platforms[0].status, "blocked");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("PR3 Xiaohongshu deep rules, missing config media, asset cropping deduplication, and AI hints", () => {
+  const tmp = makeTempDir("amp-doctor-xhs-deep-");
+  try {
+    fs.mkdirSync(path.join(tmp, "locales"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "index.html"), '<!doctype html><html><body><canvas></canvas><audio src="./locales/bgm.wav"></audio><script src="./app.js"></script></body></html>', "utf8");
+    fs.writeFileSync(
+      path.join(tmp, "app.js"),
+      [
+        "xhs.miniTool.submitScore(100);",
+        "xhs.AI.createModel('default');",
+        "xhs.miniTool.rewardAuthor();",
+        "const s = localStorage.getItem('k');",
+        "console.log(s);"
+      ].join("\n"),
+      "utf8"
+    );
+    // 1.2 MiB wav inside locales/ — must be counted once in croppableBytes
+    fs.writeFileSync(path.join(tmp, "locales", "bgm.wav"), Buffer.alloc(1200 * 1024, 0));
+    fs.writeFileSync(path.join(tmp, "bad-icon.png"), makeMinimalPng(200, 100));
+    fs.writeFileSync(path.join(tmp, "bad-cover.png"), makeMinimalPng(400, 400));
+    fs.writeFileSync(
+      path.join(tmp, "publish.config.json"),
+      JSON.stringify({
+        title: "默认标题超过十四个字符的长度限制测试",
+        cover: "missing-cover.png",
+        platforms: {
+          "xiaohongshu-widget": {
+            appName: "这是一个明确配置且超过十四个字符的名称",
+            slogan: "明确配置且超过十四个字符的一句话简介内容",
+            icon: "bad-icon.png",
+            cover: "bad-cover.png"
+          }
+        }
+      }),
+      "utf8"
+    );
+
+    const res = runCli(["doctor", "--project", tmp, "--platforms", "xiaohongshu-widget,youtube-playables,douyin-xiaozhan", "--json"]);
+    assert.equal(res.exitCode, 0);
+    const report = JSON.parse(res.stdout);
+
+    assert.ok(report.findings.some((f) => f.id === "CONFIG_MEDIA_MISSING" && f.severity === "error" && f.evidence.includes("missing-cover.png")));
+    assert.equal(report.findings.filter((f) => f.id === "XHS_SDK_ABILITY_CONFIG_MISMATCH").length, 3);
+    assert.equal(report.findings.filter((f) => f.id === "XHS_MEDIA_SPEC_MISMATCH" && f.severity === "error").length, 2);
+    assert.equal(report.findings.filter((f) => f.id === "XHS_COPY_LENGTH_LIMIT" && f.severity === "error").length, 2);
+    assert.ok(report.findings.some((f) => f.id === "YOUTUBE_AUDIO_LIFECYCLE_HINT" && f.severity === "info"));
+    assert.ok(report.findings.some((f) => f.id === "STORAGE_SANDBOX_GUARD_HINT" && f.severity === "info"));
+    assert.ok(report.findings.some((f) => f.id === "ASSET_CROPPING_OPPORTUNITY" && f.severity === "info"));
+    assert.equal(report.cropping.croppableBytes, 1200 * 1024);
+    assert.ok(report.findings.find((f) => f.id === "DOUYIN_SCENE_SPLIT_MISSING")?.advice.includes("adapt.mjs build"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("PR3 global XHS defaults emit auto-fixable info (not blocking) and --prompt emits AI Markdown checklist", () => {
+  const tmp = makeTempDir("amp-doctor-prompt-");
+  try {
+    fs.writeFileSync(path.join(tmp, "index.html"), '<!doctype html><html><body><canvas></canvas><iframe src="./sub.html"></iframe></body></html>', "utf8");
+    fs.writeFileSync(path.join(tmp, "sub.html"), "<!doctype html><html><body>sub</body></html>", "utf8");
+    fs.writeFileSync(path.join(tmp, "cover.png"), makeMinimalPng(640, 360));
+    fs.writeFileSync(
+      path.join(tmp, "publish.config.json"),
+      JSON.stringify({ title: "这是一个全局默认且超过十四个字符的游戏标题测试", summary: "这是一段超过十四个字符的全局默认简介说明文字" }),
+      "utf8"
+    );
+
+    const badPrompt = runCli(["doctor", "--prompt", "--json"]);
+    assert.equal(badPrompt.exitCode, 2);
+
+    const resMd = runCli(["doctor", "--project", tmp, "--platforms", "xiaohongshu-widget", "--prompt"]);
+    assert.equal(resMd.exitCode, 0);
+    assert.ok(resMd.stdout.includes("# EasyGame 项目适配修复清单"));
+    assert.ok(resMd.stdout.includes("XHS_IFRAME_UNSUPPORTED"));
+    assert.ok(resMd.stdout.includes("doctor --project"));
+
+    const resJson = runCli(["doctor", "--project", tmp, "--platforms", "xiaohongshu-widget", "--prompt", "--json"]);
+    assert.equal(resJson.exitCode, 0);
+    const data = JSON.parse(resJson.stdout);
+    assert.ok(data.aiFixPrompt.includes("XHS_IFRAME_UNSUPPORTED"));
+    const copyInfos = data.findings.filter((f) => f.id === "XHS_COPY_LENGTH_LIMIT");
+    assert.equal(copyInfos.length, 2);
+    assert.ok(copyInfos.every((f) => f.severity === "info" && f.autoFixable === true));
+    const coverInfo = data.findings.find((f) => f.id === "XHS_MEDIA_SPEC_MISMATCH");
+    assert.ok(coverInfo && coverInfo.severity === "info" && coverInfo.autoFixable === true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

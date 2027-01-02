@@ -6,7 +6,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { collectFiles, inspectProject, loadProjectConfig, loadRegistry } from "./publish.mjs";
+import { collectFiles, inspectProject, loadProjectConfig, loadRegistry, validateXiaohongshuImage } from "./publish.mjs";
 import { executableScript, htmlScripts, maskInertHtml, scriptSrc } from "./adapt/html-scripts.mjs";
 import { evaluateProjectRules } from "./project-doctor-rules.mjs";
 
@@ -382,6 +382,57 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
     return lower.includes("scenes/feed.js") || lower.includes("scenes/detail.js");
   });
 
+  // Douyin openplay.json inspection (read-only)
+  let openplay = null;
+  for (const candidateRoot of [packageRoot, absDir]) {
+    const candidatePath = path.join(candidateRoot, "openplay.json");
+    if (fs.statSync(candidatePath, { throwIfNoEntry: false })?.isFile()) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(candidatePath, "utf8").replace(/^\uFEFF/, ""));
+        const rel = path.relative(absDir, candidatePath).replace(/\\/g, "/") || "openplay.json";
+        openplay = {
+          file: rel,
+          feedOrientation: typeof parsed.feedOrientation === "string" ? parsed.feedOrientation : null,
+          deviceOrientation: typeof parsed.deviceOrientation === "string" ? parsed.deviceOrientation : null,
+          customDetailEntryButton: typeof parsed.customDetailEntryButton === "boolean" ? parsed.customDetailEntryButton : null
+        };
+        break;
+      } catch { /* ignore malformed openplay.json */ }
+    }
+  }
+
+  // Asset cropping opportunities (i18n/docs/demo dirs + large uncompressed wav/bmp)
+  const CROP_DIR_RE = /^(?:lang|langs|locale|locales|i18n|wiki|docs?|demos?|samples?|examples?|tutorials?)$/i;
+  const cropDirGroups = new Map();
+  const cropAudioOrBmp = [];
+  const croppableFileSet = new Set();
+  for (const f of files) {
+    const segments = f.relPath.split("/");
+    const dirSegments = segments.slice(0, -1);
+    const matchIdx = dirSegments.findIndex((seg) => CROP_DIR_RE.test(seg));
+    if (matchIdx !== -1) {
+      const groupKey = `${dirSegments.slice(0, matchIdx + 1).join("/")}/`;
+      const prev = cropDirGroups.get(groupKey) || { type: "dir", path: displayPath(groupKey), bytes: 0, fileCount: 0 };
+      prev.bytes += f.size;
+      prev.fileCount += 1;
+      cropDirGroups.set(groupKey, prev);
+      croppableFileSet.add(f.relPath);
+    }
+    const ext = path.extname(f.relPath).toLowerCase();
+    if ((ext === ".wav" || ext === ".bmp") && f.size >= 256 * 1024) {
+      cropAudioOrBmp.push({ type: "uncompressed", path: displayPath(f.relPath), bytes: f.size, fileCount: 1, ext });
+      croppableFileSet.add(f.relPath);
+    }
+  }
+  let croppableBytes = 0;
+  for (const f of files) {
+    if (croppableFileSet.has(f.relPath)) croppableBytes += f.size;
+  }
+  const cropping = {
+    croppableBytes,
+    items: [...cropDirGroups.values(), ...cropAudioOrBmp].sort((a, b) => b.bytes - a.bytes)
+  };
+
   const assets = { missing: [], rootAbsolute: [], douyinVirtualSdk: [] };
   const resourceUrls = [];
   const officialSdkUrls = new Set();
@@ -395,7 +446,8 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
     inlineEventAttrs: [],
     javascriptUris: [],
     inlineClassicScripts: [],
-    moduleScripts: []
+    moduleScripts: [],
+    freeTextInputs: []
   };
 
   const runtimeFacts = {
@@ -405,7 +457,17 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
     networkApis: [],
     xhsRestrictedApis: [],
     esModuleSyntax: [],
+    douyinLegacyOrHostSdk: [],
+    douyinCustomEntryCalls: [],
+    promptCalls: [],
+    unguardedStorage: [],
     storageApis: new Set()
+  };
+
+  const xhsCapabilities = {
+    leaderboard: null,
+    aiChat: null,
+    rewardAuthor: null
   };
 
   const sdks = {
@@ -414,6 +476,7 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
     youtubeHasYtgame: false,
     youtubeHasFirstFrame: false,
     youtubeHasGameReady: false,
+    youtubeAudioHandled: false,
     crazygames: false,
     telegram: false,
     douyin: false,
@@ -423,6 +486,7 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
 
   const rendererSet = new Set();
   let readyHook = false;
+  let audioUsed = false;
 
   const networkPatterns = [
     ["fetch()", /\bfetch\s*\(/g],
@@ -542,21 +606,82 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
     }
     if (/\bfirstFrameReady\b/.test(maskedNoStrings)) sdks.youtubeHasFirstFrame = true;
     if (/\bgameReady\b/.test(maskedNoStrings)) sdks.youtubeHasGameReady = true;
+    if (/\bonAudioEnabledChange\b|\bisAudioEnabled\b/.test(maskedNoStrings)) sdks.youtubeAudioHandled = true;
     if (/\bCrazyGames\b/.test(maskedNoStrings) || /crazygames-sdk/i.test(masked)) sdks.crazygames = true;
     if (/\bTelegram\.WebApp\b/.test(maskedNoStrings) || /telegram-web-app\.js/i.test(masked)) sdks.telegram = true;
     if (/\bdy\.deferFeedReady\b|\bdy\.onLifecycleChange\b/.test(maskedNoStrings)) sdks.douyin = true;
     if (/\bxhs\.(?:miniTool|AI)\b/.test(maskedNoStrings)) sdks.xiaohongshu = true;
     if (/\bwx\.(?:createCanvas|login|getSystemInfo)\b/.test(maskedNoStrings)) sdks.wechat = true;
 
+    // Audio usage hints
+    if (/\b(?:webkit)?AudioContext\b|\bnew\s+Audio\s*\(/.test(maskedNoStrings)) audioUsed = true;
+
+    // Douyin direct host / legacy SDK calls
+    const dyLegacyMatch = maskedNoStrings.match(/\btt\.(?:request|login|getSystemInfo|getSystemInfoSync|createCanvas|onTouchStart|showToast|showModal|saveImageToPhotosAlbum)\b|\bopenplay\.[a-zA-Z_$][\w$]*/);
+    if (dyLegacyMatch) {
+      const off = baseOffset + dyLegacyMatch.index;
+      runtimeFacts.douyinLegacyOrHostSdk.push({
+        file: relFile, displayFile, line: countLine(fullText, off),
+        evidence: snippetAt(fullText, off), isVendor
+      });
+    }
+    const dyEntryMatch = maskedNoStrings.match(/\bdy\.(?:enterDetail|setBtnVisibility)\s*\(/);
+    if (dyEntryMatch) {
+      const off = baseOffset + dyEntryMatch.index;
+      runtimeFacts.douyinCustomEntryCalls.push({
+        file: relFile, displayFile, line: countLine(fullText, off),
+        evidence: snippetAt(fullText, off), isVendor
+      });
+    }
+    const promptMatch = maskedNoStrings.match(/(?<![.\w$])(?:window\.)?prompt\s*\(/);
+    if (promptMatch) {
+      const off = baseOffset + promptMatch.index;
+      runtimeFacts.promptCalls.push({
+        file: relFile, displayFile, line: countLine(fullText, off),
+        evidence: snippetAt(fullText, off), isVendor
+      });
+    }
+
+    // Xiaohongshu advanced SDK capability usage (first hit each)
+    if (!xhsCapabilities.leaderboard) {
+      const m = maskedNoStrings.match(/\bxhs\.miniTool\.(?:submitScore|getRankList|getMyRank)\b/);
+      if (m) {
+        const off = baseOffset + m.index;
+        xhsCapabilities.leaderboard = { file: relFile, displayFile, line: countLine(fullText, off), evidence: snippetAt(fullText, off) };
+      }
+    }
+    if (!xhsCapabilities.aiChat) {
+      const m = maskedNoStrings.match(/\bxhs\.AI\.createModel\b/);
+      if (m) {
+        const off = baseOffset + m.index;
+        xhsCapabilities.aiChat = { file: relFile, displayFile, line: countLine(fullText, off), evidence: snippetAt(fullText, off) };
+      }
+    }
+    if (!xhsCapabilities.rewardAuthor) {
+      const m = maskedNoStrings.match(/\bxhs\.miniTool\.rewardAuthor\b/);
+      if (m) {
+        const off = baseOffset + m.index;
+        xhsCapabilities.rewardAuthor = { file: relFile, displayFile, line: countLine(fullText, off), evidence: snippetAt(fullText, off) };
+      }
+    }
+
     // Renderer hints
     if (/\bgetContext\s*\(\s*["']webgl2?["']/.test(masked) || /\b(?:THREE|PIXI|Phaser)\b/.test(maskedNoStrings)) {
       rendererSet.add("webgl");
     }
 
-    // Storage APIs
+    // Storage APIs & sandbox try/catch hint (non-vendor files)
+    const storageMatch = maskedNoStrings.match(/\b(?:localStorage|sessionStorage|indexedDB)\b/);
     if (/\blocalStorage\b/.test(maskedNoStrings)) runtimeFacts.storageApis.add("localStorage");
     if (/\bsessionStorage\b/.test(maskedNoStrings)) runtimeFacts.storageApis.add("sessionStorage");
     if (/\bindexedDB\b/.test(maskedNoStrings)) runtimeFacts.storageApis.add("indexedDB");
+    if (storageMatch && !isVendor && !/\btry\s*\{/.test(maskedNoStrings)) {
+      const off = baseOffset + storageMatch.index;
+      runtimeFacts.unguardedStorage.push({
+        file: relFile, displayFile, line: countLine(fullText, off),
+        evidence: snippetAt(fullText, off)
+      });
+    }
 
     // WASM calls (code identifiers on maskedNoStrings + Base64-inlined WASM v1 binary header on masked)
     const wasmMatch = maskedNoStrings.match(/\bWebAssembly\.(?:instantiate|instantiateStreaming|compile|compileStreaming|Module|Instance)\b/);
@@ -690,6 +815,25 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
       const markup = maskInertHtml(text);
 
       if (/<canvas\b/i.test(markup)) rendererSet.add("canvas");
+      if (/<audio\b/i.test(markup)) audioUsed = true;
+
+      // Free-text inputs (forbidden in Douyin Xiaozhan)
+      for (const m of markup.matchAll(/<textarea\b[^>]*>?/gi)) {
+        htmlFacts.freeTextInputs.push({ file: f.relPath, displayFile, line: countLine(text, m.index), kind: "textarea", evidence: snippetAt(text, m.index) });
+      }
+      for (const m of markup.matchAll(/<input\b([^>]*)>?/gi)) {
+        const typeMatch = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(m[1] || "");
+        const inputType = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? "text").trim().toLowerCase();
+        if (/^(?:text|search|password|email|number|tel|url)$/.test(inputType)) {
+          htmlFacts.freeTextInputs.push({ file: f.relPath, displayFile, line: countLine(text, m.index), kind: `input[type=${inputType}]`, evidence: snippetAt(text, m.index) });
+        }
+      }
+      for (const m of markup.matchAll(/<[a-z][a-z0-9-]*\b[^>]*?\bcontenteditable(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?[^>]*>?/gi)) {
+        const val = (m[1] ?? m[2] ?? m[3] ?? "").trim().toLowerCase();
+        if (val !== "false") {
+          htmlFacts.freeTextInputs.push({ file: f.relPath, displayFile, line: countLine(text, m.index), kind: "contenteditable", evidence: snippetAt(text, m.index) });
+        }
+      }
 
       // Collect HTML comment URLs
       for (const c of collectHtmlComments(text)) {
@@ -788,6 +932,70 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
     if (!commentOnlyMap.has(c.url)) commentOnlyMap.set(c.url, c);
   }
 
+  // Explicit config media existence checks (read-only)
+  const missingConfigMedia = [];
+  const checkMediaRef = (scope, field, relVal) => {
+    if (typeof relVal !== "string" || !relVal.trim()) return;
+    if (/^(?:https?:|data:|blob:)/i.test(relVal.trim())) return;
+    const abs = path.resolve(absDir, relVal.trim());
+    if (!fs.statSync(abs, { throwIfNoEntry: false })?.isFile()) {
+      missingConfigMedia.push({ scope, field, ref: relVal.trim(), path: relVal.trim() });
+    }
+  };
+  checkMediaRef("global", "cover", config.cover);
+  checkMediaRef("global", "icon", config.icon);
+  if (config.platforms && typeof config.platforms === "object") {
+    for (const [pid, platCfg] of Object.entries(config.platforms)) {
+      if (!platCfg || typeof platCfg !== "object") continue;
+      for (const field of ["cover", "icon", "poster", "firstScreen"]) {
+        checkMediaRef(pid, field, platCfg[field]);
+      }
+    }
+  }
+
+  // Xiaohongshu config, copy length, and media spec checks
+  const xhsPlatCfg = (config.platforms && typeof config.platforms === "object" && config.platforms["xiaohongshu-widget"]) || {};
+  const explicitAppName = typeof xhsPlatCfg.appName === "string" && xhsPlatCfg.appName.trim() ? xhsPlatCfg.appName.trim() : null;
+  const explicitSlogan = typeof xhsPlatCfg.slogan === "string" && xhsPlatCfg.slogan.trim() ? xhsPlatCfg.slogan.trim() : null;
+  const effectiveTitle = explicitAppName || (typeof config.title === "string" && config.title.trim() ? config.title.trim() : inspection.inferredTitle || path.basename(absDir));
+  const effectiveSummary = explicitSlogan
+    || (typeof xhsPlatCfg.summary === "string" && xhsPlatCfg.summary.trim() ? xhsPlatCfg.summary.trim() : null)
+    || (typeof config.summary === "string" && config.summary.trim() ? config.summary.trim() : null)
+    || inspection.inferredSummary
+    || null;
+  const xhsIconRel = (typeof xhsPlatCfg.icon === "string" && xhsPlatCfg.icon.trim())
+    ? xhsPlatCfg.icon.trim()
+    : (typeof config.icon === "string" && config.icon.trim() ? config.icon.trim() : null);
+  let iconCheck = null;
+  if (xhsIconRel && !/^(?:https?:|data:|blob:)/i.test(xhsIconRel)) {
+    const absIcon = path.resolve(absDir, xhsIconRel);
+    if (fs.statSync(absIcon, { throwIfNoEntry: false })?.isFile()) {
+      iconCheck = { explicit: true, rel: xhsIconRel, ...validateXiaohongshuImage(absIcon, "icon") };
+    }
+  }
+  const explicitCoverRel = (typeof xhsPlatCfg.cover === "string" && xhsPlatCfg.cover.trim())
+    ? xhsPlatCfg.cover.trim()
+    : (typeof config.cover === "string" && config.cover.trim() ? config.cover.trim() : null);
+  const coverRel = explicitCoverRel || inspection.coverCandidate || null;
+  let coverCheck = null;
+  if (coverRel && !/^(?:https?:|data:|blob:)/i.test(coverRel)) {
+    const absCover = path.resolve(absDir, coverRel);
+    if (fs.statSync(absCover, { throwIfNoEntry: false })?.isFile()) {
+      coverCheck = { explicit: Boolean(explicitCoverRel), rel: coverRel, ...validateXiaohongshuImage(absCover, "cover") };
+    }
+  }
+  const xhsConfig = {
+    explicitAppName,
+    explicitSlogan,
+    effectiveTitle,
+    effectiveSummary,
+    advancedAbilities: Array.isArray(xhsPlatCfg.advancedAbilities) ? [...new Set(xhsPlatCfg.advancedAbilities.map(String))] : [],
+    authorizations: Array.isArray(xhsPlatCfg.authorizations) ? [...new Set(xhsPlatCfg.authorizations.map(String))] : [],
+    rewardEnabled: Boolean(xhsPlatCfg.rewardAbility && typeof xhsPlatCfg.rewardAbility === "object" && xhsPlatCfg.rewardAbility.enabled !== false),
+    iconCheck,
+    coverCheck
+  };
+
   const renderers = rendererSet.size > 0
     ? Array.from(rendererSet)
     : (inspection.detectedKind === "h5-web" ? ["dom"] : []);
@@ -813,9 +1021,15 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
     totalSizeMiB: Number((inspection.totalBytes / MIB).toFixed(2)),
     indexHtmlBytes: inspection.indexHtmlBytes,
     renderers,
+    audioUsed,
     readyHook,
     hasFeedDetailSplit,
     hasWechatGameJs,
+    openplay,
+    cropping,
+    metadata: { missingConfigMedia },
+    xhsConfig,
+    xhsCapabilities,
     htmlFiles,
     wasmFiles,
     xhsUnsupportedExts: Array.from(xhsUnsupportedExts).sort(),
@@ -899,6 +1113,12 @@ export function diagnoseProject({ projectDir, platforms = null, configPath = nul
       officialSdkUrls: facts.urls.officialSdks,
       commentUrlCount: facts.urls.commentOnly.length,
       dynamicNetworkApiCount: facts.runtime.networkApis.length
+    },
+    openplay: facts.openplay,
+    cropping: {
+      croppableBytes: facts.cropping.croppableBytes,
+      croppableMiB: Number((facts.cropping.croppableBytes / MIB).toFixed(2)),
+      itemCount: facts.cropping.items.length
     },
     summary: evaluated.summary,
     platforms: evaluated.platforms,
@@ -998,5 +1218,57 @@ export function formatProjectDoctorReport(report) {
   }
 
   lines.push("说明：本报告为纯本地只读静态分析，不修改游戏工程，不代表平台官方审核结果。");
+  return lines.join("\n");
+}
+
+export function buildDoctorFixPrompt(report) {
+  const p = report.project;
+  const platIds = (report.platforms || []).map((x) => x.id);
+  const lines = [];
+  lines.push(`# EasyGame 项目适配修复清单：${p.title}`);
+  lines.push("");
+  lines.push(`- 工程目录：\`${p.projectDir}\``);
+  lines.push(`- 工程类型：\`${p.detectedKind}\`${p.renderers?.length ? ` (${p.renderers.join(" / ")})` : ""}`);
+  lines.push(`- 发布目录：\`${p.webRoot === "." ? "./" : `${p.webRoot}/`}\`（${p.fileCount} 个文件，${p.totalSizeMiB.toFixed(2)} MiB）`);
+  lines.push(`- 目标平台：${platIds.join(", ")}`);
+  lines.push("");
+
+  const errors = (report.findings || []).filter((f) => f.severity === "error");
+  const warnings = (report.findings || []).filter((f) => f.severity === "warning");
+  const autoInfos = (report.findings || []).filter((f) => f.severity === "info" && f.autoFixable);
+
+  if (errors.length === 0 && warnings.length === 0) {
+    lines.push("当前静态体检未发现阻断项或风险项，可直接进入打包 / 适配验证阶段。");
+  } else {
+    lines.push("请严格只修改下列定位到的问题，保持游戏核心玩法不变，不要提交无关重构：");
+    lines.push("");
+    const ordered = [...errors, ...warnings];
+    ordered.forEach((f, idx) => {
+      const loc = f.file ? `\`${f.file}${f.line ? `:${f.line}` : ""}\`` : "`<project>`";
+      const sev = f.severity === "error" ? "BLOCKER" : "WARN";
+      lines.push(`${idx + 1}. **[${sev}] ${f.id}** — ${f.title}`);
+      lines.push(`   - 位置：${loc}`);
+      lines.push(`   - 影响平台：${f.platforms.join(", ")}`);
+      lines.push(`   - 成本 / 置信度：${EFFORT_LABEL[f.effort] || f.effort} / ${f.confidence}`);
+      lines.push(`   - 要求：${f.advice}`);
+      if (f.evidence) lines.push(`   - 当前代码：\`${String(f.evidence).replace(/`/g, "\\`")}\``);
+      if (f.suggestedFix) lines.push(`   - 建议修改：\`${String(f.suggestedFix).replace(/`/g, "\\`")}\``);
+    });
+  }
+
+  if (autoInfos.length > 0) {
+    lines.push("");
+    lines.push("## 无需手工修改（工具可自动处理）");
+    for (const f of autoInfos) {
+      lines.push(`- \`${f.id}\`${f.file ? ` (\`${f.file}\`)` : ""}：${f.fixMethod}`);
+    }
+  }
+
+  lines.push("");
+  lines.push("## 修改完成后复验");
+  lines.push("```bash");
+  const platArg = platIds.length === 18 ? "--preset all" : `--platforms ${platIds.join(",")}`;
+  lines.push(`node .agents/skills/easygame/scripts/publish.mjs doctor --project "${p.projectDir}" ${platArg}`);
+  lines.push("```");
   return lines.join("\n");
 }

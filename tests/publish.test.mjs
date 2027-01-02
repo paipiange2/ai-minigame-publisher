@@ -1577,3 +1577,58 @@ test('Studio task center: Chromium checks runtime, packs without an account and 
   await page.locator('#toast').filter({hasText:'重新上传预览'}).waitFor();
   assert.deepEqual(errors,[]);
 });
+
+test('Studio Project Doctor API serves unified read-only diagnostics with aiFixPrompt, filters platforms, rejects traversal and cross-origin, and keeps UI IDs', async (t) => {
+  const { workspace, baseUrl } = await startTestStudio(t);
+  const gameDir = path.join(workspace, 'docgame');
+  fs.mkdirSync(gameDir, { recursive: true });
+  const indexHtml = '<!doctype html><html><head><title>DocGame</title></head><body><canvas></canvas><iframe src="./sub.html"></iframe></body></html>';
+  const subHtml = '<!doctype html><html><body>sub</body></html>';
+  fs.writeFileSync(path.join(gameDir, 'index.html'), indexHtml, 'utf8');
+  fs.writeFileSync(path.join(gameDir, 'sub.html'), subHtml, 'utf8');
+
+  // UI contains new Project Doctor IDs and preserves upstream v3.4.0 / V3.3 element IDs
+  const htmlRes = await fetch(`${baseUrl}/`);
+  assert.equal(htmlRes.status, 200);
+  const uiHtml = await htmlRes.text();
+  for (const id of [
+    'projectDoctorPanel', 'runProjectDoctorBtn', 'copyDoctorPromptBtn', 'fillAiFromDoctorBtn',
+    'doctorSelectPassBtn', 'projectDoctorFilters', 'projectDoctorMeta', 'projectDoctorPlatforms',
+    'projectDoctorFindings', 'promoDoctor', 'adaptHistory', 'publishJobs', 'checkEnvironment',
+    'promoRun', 'promoCheck', 'copySharePromptBtn', 'inspectMetrics', 'inspectWarns', 'previewIframe'
+  ]) {
+    assert.ok(uiHtml.includes(`id="${id}"`), `Missing Studio UI element #${id}`);
+  }
+
+  // Unified upstream endpoint /api/doctor/project with ?projectName=...
+  const docRes = await fetch(`${baseUrl}/api/doctor/project?projectName=docgame`);
+  assert.equal(docRes.status, 200);
+  const docData = await docRes.json();
+  assert.equal(docData.ok, true);
+  assert.equal(docData.projectName, 'docgame');
+  assert.equal(docData.report.readOnly, true);
+  assert.equal(docData.report.platforms.length, 18);
+  assert.ok(docData.report.findings.some((f) => f.id === 'XHS_IFRAME_UNSUPPORTED'));
+  assert.ok(docData.aiFixPrompt.includes('XHS_IFRAME_UNSUPPORTED'));
+
+  // ?name= alias + platform filter
+  const filtRes = await fetch(`${baseUrl}/api/doctor/project?name=docgame&platforms=xiaohongshu-widget,itch-io`);
+  assert.equal(filtRes.status, 200);
+  const filtData = await filtRes.json();
+  assert.deepEqual(filtData.report.platforms.map((p) => p.id).sort(), ['itch-io', 'xiaohongshu-widget']);
+
+  // Path traversal rejected
+  const escRes = await fetch(`${baseUrl}/api/doctor/project?projectName=${encodeURIComponent('../outside')}`);
+  assert.equal(escRes.status, 400);
+
+  // Cross-origin rejected
+  const corsRes = await fetch(`${baseUrl}/api/doctor/project?projectName=docgame`, {
+    headers: { Origin: 'https://evil.example.com' }
+  });
+  assert.equal(corsRes.status, 403);
+
+  // Strictly read-only guarantee
+  assert.deepEqual(fs.readdirSync(gameDir).sort(), ['index.html', 'sub.html']);
+  assert.equal(fs.readFileSync(path.join(gameDir, 'index.html'), 'utf8'), indexHtml);
+  assert.equal(fs.readFileSync(path.join(gameDir, 'sub.html'), 'utf8'), subHtml);
+});

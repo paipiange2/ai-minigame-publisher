@@ -201,6 +201,30 @@
   .res-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; padding: 13px; font-size: 12px; }
   .mono { font-family: ui-monospace, Consolas, monospace; word-break: break-all; color: #7dd3fc; }
 
+  /* Project Doctor Panel */
+  .doc-plat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
+  .doc-plat-chip {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 3px;
+  }
+  .doc-plat-chip.st-pass { border-color: rgba(52,211,153,.4); }
+  .doc-plat-chip.st-warning { border-color: rgba(251,191,36,.45); }
+  .doc-plat-chip.st-blocked { border-color: rgba(248,113,113,.55); }
+  .doc-plat-chip.st-unsupported, .doc-plat-chip.st-unknown { opacity: .68; }
+  .doc-findings-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; max-height: 360px; overflow-y: auto; }
+  .doc-finding {
+    background: var(--panel2); border: 1px solid var(--border); border-left: 3px solid #64748b;
+    border-radius: 10px; padding: 10px 12px; font-size: 12px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .doc-finding.sev-error { border-left-color: var(--red); }
+  .doc-finding.sev-warning { border-left-color: var(--amber); }
+  .doc-finding.sev-info { border-left-color: var(--accent); }
+  .doc-code {
+    font-family: ui-monospace, Consolas, monospace; font-size: 11px; background: rgba(2,6,23,.55);
+    border: 1px solid rgba(255,255,255,.07); border-radius: 6px; padding: 5px 8px;
+    overflow-x: auto; white-space: pre-wrap; word-break: break-word; color: #e2e8f0;
+  }
+
   /* Modals */
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(2,6,23,.8); z-index: 80;
@@ -400,23 +424,49 @@
         </div>
       </div>
 
-      <div class="panel">
-        <div class="row" style="margin-bottom:10px;">
-          <div>
-            <h2 id="previewTitle">实时试玩窗口</h2>
-            <div class="muted small" id="previewPath"></div>
+      <div class="stack">
+        <div class="panel">
+          <div class="row" style="margin-bottom:10px;">
+            <div>
+              <h2 id="previewTitle">实时试玩窗口</h2>
+              <div class="muted small" id="previewPath"></div>
+            </div>
+            <div class="row-start">
+              <button class="btn sm" id="toggleOrientBtn">横/竖屏切换</button>
+              <button class="btn sm" id="reloadPreviewBtn">刷新试玩</button>
+              <button class="btn success sm" onclick="switchTab('publish')">下一步：选平台并一键发布 →</button>
+            </div>
           </div>
-          <div class="row-start">
-            <button class="btn sm" id="toggleOrientBtn">横/竖屏切换</button>
-            <button class="btn sm" id="reloadPreviewBtn">刷新试玩</button>
-            <button class="btn success sm" onclick="switchTab('publish')">下一步：选平台并一键发布 →</button>
+          <div class="preview-frame-wrap">
+            <iframe id="previewIframe" class="preview-frame" title="Live Game Preview" sandbox="allow-scripts allow-same-origin allow-pointer-lock" allow="fullscreen" referrerpolicy="no-referrer"></iframe>
           </div>
+          <div class="metrics" id="inspectMetrics"></div>
+          <ul class="warns" id="inspectWarns"></ul>
         </div>
-        <div class="preview-frame-wrap">
-          <iframe id="previewIframe" class="preview-frame" title="Live Game Preview" sandbox="allow-scripts allow-same-origin allow-pointer-lock" allow="fullscreen" referrerpolicy="no-referrer"></iframe>
+
+        <div class="panel" id="projectDoctorPanel">
+          <div class="row">
+            <div>
+              <h2>项目代码适配体检（只读）</h2>
+              <div class="muted small" id="projectDoctorMeta">选择游戏后自动扫描静态兼容性，不修改工程、不依赖登录。</div>
+            </div>
+            <div class="row-start">
+              <button class="btn sm" id="runProjectDoctorBtn">🔍 重新体检</button>
+              <button class="btn sm" id="doctorSelectPassBtn">勾选可发布平台</button>
+              <button class="btn sm" id="copyDoctorPromptBtn">📋 复制 AI 修复清单</button>
+              <button class="btn sm primary" id="fillAiFromDoctorBtn">填入 AI 改游指令</button>
+            </div>
+          </div>
+          <div class="cats" id="projectDoctorFilters" style="margin-top:10px;">
+            <button class="cat-btn active" data-doc-filter="all">全部</button>
+            <button class="cat-btn" data-doc-filter="error">阻断</button>
+            <button class="cat-btn" data-doc-filter="warning">风险</button>
+            <button class="cat-btn" data-doc-filter="info">建议</button>
+            <button class="cat-btn" data-doc-filter="auto">可自动</button>
+          </div>
+          <div class="doc-plat-grid" id="projectDoctorPlatforms"></div>
+          <div class="doc-findings-list" id="projectDoctorFindings"></div>
         </div>
-        <div class="metrics" id="inspectMetrics"></div>
-        <ul class="warns" id="inspectWarns"></ul>
       </div>
     </div>
   </section>
@@ -661,7 +711,10 @@ const STATE = {
   llm: { enabled: false, provider: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", hasApiKey: false, apiKeyMasked: "" },
   credentials: {},
   activeCredPlatform: null,
-  loginPollTimer: null
+  loginPollTimer: null,
+  doctorReport: null,
+  doctorAiPrompt: "",
+  doctorFilter: "all"
 };
 
 function esc(s) {
@@ -1155,7 +1208,124 @@ function hydrateProjectViews(data) {
     <div class="metric">兼容平台：<strong>${(insp.compatiblePlatforms || []).length} 个</strong></div>
   `;
   document.getElementById("inspectWarns").innerHTML = (insp.warnings || []).map(w => `<li>${esc(w)}</li>`).join("");
+  refreshProjectDoctor(data.projectName);
 }
+
+let doctorEpoch = 0;
+function renderProjectDoctor() {
+  const report = STATE.doctorReport;
+  const metaEl = document.getElementById("projectDoctorMeta");
+  const platsEl = document.getElementById("projectDoctorPlatforms");
+  const findsEl = document.getElementById("projectDoctorFindings");
+  if (!report) {
+    platsEl.innerHTML = "";
+    findsEl.innerHTML = "";
+    return;
+  }
+  const s = report.summary || { pass: 0, warning: 0, blocked: 0, unsupported: 0, unknown: 0 };
+  const cropMiB = report.cropping?.croppableMiB || 0;
+  metaEl.textContent = `发布目录 ${report.project?.webRoot === "." ? "./" : `${report.project?.webRoot}/`} · ${report.project?.fileCount || 0} 文件 · ${(report.project?.totalSizeMiB ?? 0).toFixed(2)} MiB · 通过 ${s.pass} / 风险 ${s.warning} / 阻断 ${s.blocked} / 不适用 ${s.unsupported}${cropMiB >= 1 ? ` · 可裁剪估算 ${cropMiB.toFixed(2)} MiB` : ""}`;
+
+  const statusText = { pass: "通过", warning: "风险", blocked: "阻断", unsupported: "不适用", unknown: "待识别" };
+  platsEl.innerHTML = (report.platforms || []).map(p => `
+    <div class="doc-plat-chip st-${esc(p.status)}" title="${esc(p.label)}">
+      <div class="row" style="gap:4px;">
+        <strong>${esc(p.name)}</strong>
+        <span class="small">${esc(statusText[p.status] || p.status)}</span>
+      </div>
+      <span class="muted small">${esc(p.label)}</span>
+    </div>
+  `).join("");
+
+  const filter = STATE.doctorFilter || "all";
+  const allFindings = report.findings || [];
+  const visible = allFindings.filter(f => {
+    if (filter === "auto") return Boolean(f.autoFixable);
+    if (filter === "error" || filter === "warning" || filter === "info") return f.severity === filter;
+    return true;
+  });
+
+  if (visible.length === 0) {
+    findsEl.innerHTML = `<div class="muted small" style="padding:8px 2px;">当前筛选下无体检问题。</div>`;
+    return;
+  }
+  const sevLabel = { error: "BLOCKER", warning: "WARN", info: "INFO" };
+  findsEl.innerHTML = visible.map(f => {
+    const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "";
+    return `
+      <div class="doc-finding sev-${esc(f.severity)}">
+        <div class="row" style="gap:8px;">
+          <strong>[${esc(sevLabel[f.severity] || f.severity)}] ${esc(f.title)}</strong>
+          <span class="muted small">${esc(f.id)}${f.autoFixable ? " · 可自动" : ""}</span>
+        </div>
+        ${loc ? `<div class="small mono">${esc(loc)}</div>` : ""}
+        <div class="small">${esc(f.advice)}</div>
+        ${f.evidence ? `<div class="doc-code">当前：${esc(f.evidence)}</div>` : ""}
+        ${f.suggestedFix ? `<div class="doc-code">建议：${esc(f.suggestedFix)}</div>` : ""}
+        <div class="muted small">影响平台：${esc((f.platforms || []).join(" / "))} · 置信度：${esc(f.confidence)}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function refreshProjectDoctor(projectName = STATE.activeProject) {
+  const reqEpoch = ++doctorEpoch;
+  const metaEl = document.getElementById("projectDoctorMeta");
+  if (!projectName) {
+    STATE.doctorReport = null;
+    STATE.doctorAiPrompt = "";
+    metaEl.textContent = "选择游戏后自动扫描静态兼容性，不修改工程、不依赖登录。";
+    renderProjectDoctor();
+    return;
+  }
+  metaEl.textContent = "正在执行只读代码适配体检...";
+  try {
+    const data = await api(`/api/doctor/project?projectName=${encodeURIComponent(projectName)}`);
+    if (reqEpoch !== doctorEpoch || projectName !== STATE.activeProject) return;
+    STATE.doctorReport = data.report;
+    STATE.doctorAiPrompt = data.aiFixPrompt || "";
+    renderProjectDoctor();
+  } catch (err) {
+    if (reqEpoch !== doctorEpoch) return;
+    metaEl.textContent = `体检失败：${err.message}`;
+  }
+}
+
+document.getElementById("runProjectDoctorBtn").onclick = () => refreshProjectDoctor(STATE.activeProject);
+document.getElementById("projectDoctorFilters").querySelectorAll("[data-doc-filter]").forEach(btn => {
+  btn.onclick = () => {
+    STATE.doctorFilter = btn.dataset.docFilter;
+    document.getElementById("projectDoctorFilters").querySelectorAll("[data-doc-filter]").forEach(b => b.classList.toggle("active", b === btn));
+    renderProjectDoctor();
+  };
+});
+document.getElementById("doctorSelectPassBtn").onclick = () => {
+  const passIds = (STATE.doctorReport?.platforms || []).filter(p => p.status === "pass").map(p => p.id);
+  if (!passIds.length) return toast("当前暂无无风险直发平台", true);
+  STATE.selectedPlatforms = new Set(passIds);
+  renderPlatforms();
+  switchTab("publish");
+  toast(`已勾选 ${passIds.length} 个通过体检的平台`);
+};
+async function copyDoctorPromptText(text) {
+  if (!text) return toast("请先完成项目体检", true);
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+  }
+  toast("已复制 AI 修复清单！");
+}
+document.getElementById("copyDoctorPromptBtn").onclick = () => copyDoctorPromptText(STATE.doctorAiPrompt || "");
+document.getElementById("fillAiFromDoctorBtn").onclick = () => {
+  const text = STATE.doctorAiPrompt || "";
+  if (!text) return toast("请先完成项目体检", true);
+  const ta = document.getElementById("aiInstruction");
+  ta.value = text;
+  ta.focus();
+  toast("已填入 AI 改游指令框，请审阅后执行");
+};
 
 function reloadPreviewFrame() {
   const previewUrl = STATE.currentInspect?.previewUrl;
@@ -1466,18 +1636,22 @@ function resetPromo(name) {
   promoEl('promoNotice').textContent='';
   promoEl('promoRun').disabled=promoEl('promoCheck').disabled=promoEl('promoDoctor').disabled=false;
 }
-function showProjectDoctor(report) {
+function showProjectDoctor(report, aiFixPrompt = "") {
   const panel=promoEl('promoReport');
   const p=report.project || {};
   const s=report.summary || {};
+  const cropMiB=report.cropping?.croppableMiB || 0;
   const statusCls={pass:'st-ok',warning:'st-warn',blocked:'st-err',unsupported:'muted',unknown:'muted'};
   const effortText={low:'低',medium:'中',high:'高'};
   const actionable=(report.findings || []).filter(f=>f.severity==='error' || f.severity==='warning');
   const recommended=(report.platforms || []).filter(pl=>pl.status==='pass').map(pl=>pl.id);
   panel.classList.remove('hidden');
   panel.innerHTML=`<div class="row"><h2>代码适配体检 · ${esc(p.detectedKind || 'unknown')} · ${esc(p.totalSizeMiB ?? 0)} MiB · ${esc(p.fileCount ?? 0)} 个文件</h2>
-    <button id="useDoctorPass" class="btn sm" ${recommended.length?'':'disabled'}>勾选已通过平台并前往发布</button></div>
-    <p class="muted small">发布目录：${esc(p.webRoot === '.' ? './' : `${p.webRoot}/`)} · 入口：${esc(p.entryFile || '未识别')} · 纯本地只读静态分析，不修改原工程</p>
+    <div class="row-start">
+      ${aiFixPrompt?`<button id="copyPromoDoctorPrompt" class="btn sm">📋 复制 AI 修复清单</button>`:''}
+      <button id="useDoctorPass" class="btn sm" ${recommended.length?'':'disabled'}>勾选已通过平台并前往发布</button>
+    </div></div>
+    <p class="muted small">发布目录：${esc(p.webRoot === '.' ? './' : `${p.webRoot}/`)} · 入口：${esc(p.entryFile || '未识别')} · 纯本地只读静态分析，不修改原工程${cropMiB>=1?` · 可裁剪估算 ${cropMiB.toFixed(2)} MiB`:''}</p>
     <div class="row-start">
       <span class="pill st-ok">通过 ${esc(s.pass ?? 0)}</span>
       <span class="pill st-warn">告警 ${esc(s.warning ?? 0)}</span>
@@ -1500,6 +1674,8 @@ function showProjectDoctor(report) {
         ${f.suggestedFix?`<div class="small st-ok">建议修改：${esc(f.suggestedFix)}</div>`:''}
         <div class="muted small">影响平台：${esc((f.platforms || []).map(platformName).join('、'))}</div>
       </div>`).join('')}</div>`:'<p class="st-ok small" style="margin-top:12px">未发现阻断或告警级静态代码问题。</p>'}`;
+  const copyBtn=promoEl('copyPromoDoctorPrompt');
+  if (copyBtn) copyBtn.onclick=()=>copyDoctorPromptText(aiFixPrompt);
   promoEl('useDoctorPass').onclick=()=>{STATE.selectedPlatforms=new Set(recommended);renderPlatforms();switchTab('publish');};
 }
 async function runProjectDoctor() {
@@ -1515,7 +1691,7 @@ async function runProjectDoctor() {
     if (platforms.length) qs.set('platforms',platforms.join(','));
     const res=await api('/api/doctor/project?'+qs);
     if (epoch!==promoEpoch) return;
-    showProjectDoctor(res.report);
+    showProjectDoctor(res.report, res.aiFixPrompt || '');
     notice.textContent='已完成代码适配体检（纯只读，未修改原工程）。';
     promoEl('promoReport').scrollIntoView({behavior:'smooth',block:'start'});
   } catch(err) { if(epoch===promoEpoch) notice.textContent=err.message; }

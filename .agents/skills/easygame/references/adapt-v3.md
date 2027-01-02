@@ -287,6 +287,18 @@ node "$scripts/adapt.mjs" build $game --platforms youtube-playables --ai migrate
 - 恢复中断任务：`node "$scripts/adapt.mjs" resume $job.jobId`
 - 重试失败端：`node "$scripts/adapt.mjs" retry $job.jobId`。需要模型时再次明确模式和授权；工程变更后改用 `build`。
 
+## 抖音小站 Canvas 2D 专用迁移（`douyin-xiaozhan`）
+
+`douyin-xiaozhan` 为专用迁移目标，不在默认六端 H5 列表内，按需通过 `--platforms douyin-xiaozhan`（或组合其他平台）显式启用。构建前保持原工程只读；官方校验与双 DPR 模拟器自检均依赖本机 `douyin-interact-bridge-cli`（缺失时返回 `NEEDS_DOUYIN_CLI`，不伪造通过结果）。
+
+- **支持与准入**：
+  - 已有抖音小站标准产物（`game.js` + `game.json` + `project.config.json`）或双场景工程（`openplay.json` + `scenes/feed.js` + `scenes/detail.js`）：跳过源码改写，直接走官方 `check`、`pack` 与双 DPR `preview` 自检。
+  - Canvas 2D 示例（含 `easygame-rules` 与 `<canvas id="stage">`，如 `examples/demo-h5`）与导出 `createGame(host)` 的多文件 Canvas 2D 模块（`adapt.douyin.gameModule` 或 `src/game.js`，会在 `plan` 阶段校验 `createGame` 导出并提示 `.webp` 素材转码）：基于当前 `douyin-interact-bridge-cli template --engine canvas` 模板文件生成 `openplay.json`、`main.js`、`shared/game-core.js`、`scenes/feed.js` 与 `scenes/detail.js`，单入口管理 `dy.deferFeedReady()`、`dy.onLifecycleChange`、`dy.watchSafeArea` 与 `dy.loadArchive/saveArchive`（同时向模块提供 `host.storage.load()/save()` 云存档桥接，采用纯 JSON 克隆兼容 `douyin-portable-js-v1` 运行时），切页保留分数/状态且支持详情页独立冷启动。
+  - 纯 DOM（`DOUYIN_CANVAS_REQUIRED`）、WebGL/Three.js（`DOUYIN_WEBGL_UNSUPPORTED`）、含 `<input>/<textarea>`（`DOUYIN_TEXT_INPUT_FORBIDDEN`）或未拆离 DOM 依赖的 Canvas 页面（`DOUYIN_MANUAL_MIGRATION_REQUIRED`）会在 `plan` 阶段明确阻断。
+- **横竖屏与主入口规则**：默认继承原画布方向，可通过 `platforms["douyin-xiaozhan"].orientation` / `feedOrientation` 覆盖。竖屏 Feed 默认自绘按钮（`customDetailEntryButton: true` + `dy.enterDetail()`，文案可配 `detailButtonText`）；横屏 Feed 强制 `customDetailEntryButton: false`（常驻平台主按钮，不调用 `dy.enterDetail()`）。
+- **验证与发布边界**：`build` 与 `verify` 均对同一份封存 `game.zip` 执行官方 `check`、双 DPR Feed `preview`（含 `--actions` 切页与操作用例、校验 `dpr_layout_mismatch: false`）及 `--scene detail` 独立冷启动，保留 CLI 版本、规则号与双 DPR 截图证据。模拟器与真机尚未完全对齐，产物保持 `candidate` 且 `deviceValidation: "not_verified"`。`publish.mjs` 对 `douyin-xiaozhan` 分离 `upload` 草稿上传与 `publish` 网页投稿；打开网页投稿（CLI 退出码 7）记录为 `awaiting_user`，绝不推断为已投稿。
+- **复现命令**：`node scripts/check-douyin.mjs`（需本机已安装 `douyin-interact-bridge-cli`），冻结复验用 `node scripts/check-douyin.mjs --verify runs/douyin-…`；无官方 CLI 环境可运行 `node --test tests/adapt-douyin.test.mjs`。
+
 ## 核对冻结版本
 
 ```powershell

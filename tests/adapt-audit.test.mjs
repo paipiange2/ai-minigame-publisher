@@ -91,6 +91,18 @@ test("a host clock rollback needs independent fresh documents, never just a nega
   }
 });
 
+test("a matching DOM score cannot replace a missing or stale storage observation",()=>{
+  const trace=replayTrace(),steps=structuredClone(reloadSteps);
+  const expected=[{localStorage:"depth",value:"12"}];
+  steps[1].expectStorage=expected;
+  trace.steps[1].expectStorage=expected;
+  assert.throws(()=>auditTrace(trace,steps),/storage drift/);
+  trace.steps[1].observedStorage=[{localStorage:"depth",value:"0"}];
+  assert.throws(()=>auditTrace(trace,steps),/storage drift/);
+  trace.steps[1].observedStorage=structuredClone(expected);
+  auditTrace(trace,steps);
+});
+
 test("a refresh or reused tab cannot satisfy the reopen contract",()=>{
   const trace=replayTrace();
   delete trace.steps[1].reload;

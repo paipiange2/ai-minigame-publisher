@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "../.agents/skills/easygame/scripts/adapt/pipeline.mjs";
+import { verifyRelease } from "../.agents/skills/easygame/scripts/adapt/release.mjs";
 import { checkAssets, openBrowser, replay } from "../.agents/skills/easygame/scripts/adapt/validate.mjs";
 import { read, record } from "../.agents/skills/easygame/scripts/adapt/snapshot.mjs";
 
@@ -408,6 +409,201 @@ browserTest("a final snapshot failure keeps an earlier interaction error as prim
   assert.equal(trace.error.code,"REPLAY_ASSERTION_FAILED");
   assert.equal(trace.storage,undefined);
   assert.match(trace.storageError,/abort/i);
+});
+
+browserTest("a failed pre-navigation snapshot cannot be retried away or seal a broken target",async t=>{
+  const {project}=setup(t);
+  fs.writeFileSync(path.join(project,"index.html"),`<!doctype html><title>Slot</title>
+    <button onclick="localStorage.slot=this.textContent='saved'">start</button><script>
+    const platform=document.querySelector("meta[name=easygame-target]")?.content;
+    const restored=localStorage.slot==="saved";
+    if(restored) document.querySelector("button").textContent="saved";
+    const list=indexedDB.databases.bind(indexedDB);
+    let calls=0;
+    indexedDB.databases=async ()=>{
+      if(++calls>1) throw new Error("duplicate snapshot");
+      if(platform==="itch-io" && !restored) throw new Error("pre-navigation loss");
+      if(platform==="youtube-playables" && !window.ytgame && restored) throw new Error("offline loss");
+      return list();
+    };
+    document.dispatchEvent(new Event("easygame:ready"));
+    </script>`);
+  const seed={localStorage:{slot:"old"}};
+  const steps=[{click:"button",expect:"button",text:"saved",requireChange:true},
+    {reopen:true,expect:"button",text:"saved"}];
+  fs.writeFileSync(path.join(project,"publish.config.json"),JSON.stringify({adapt:{seed,replay:steps}}));
+  const job=await build(project,["itch-io","youtube-playables","taptap-play"],{mode:"off"});
+  assert.equal(job.baseline.status,"passed");
+  assert.equal(job.status,"partial");
+  const [itch,youtube,tap]=job.targets;
+  const evidence=(target,folder="")=>read(path.join(record("jobs",job.jobId),"targets",target.platformId,
+    "evidence",folder,"replay.json"));
+  for(const target of [itch,youtube]) {
+    assert.equal(target.code,"STORAGE_SNAPSHOT_FAILED",target.reason);
+    assert.equal(fs.existsSync(path.join(job.releaseDir,target.platformId)),false);
+  }
+  assert.equal(itch.location.step,2);
+  const before=evidence(itch);
+  assert.equal(before.loads.length,1);
+  assert.equal(before.loads[0].storageError,before.storageError);
+  assert.match(before.storageError,/pre-navigation loss/);
+  assert.equal(before.storage,undefined);
+  assert.deepEqual(before.steps.map(s=>s.status),["passed","failed"]);
+  assert.equal(evidence(youtube).status,"passed");
+  const offline=evidence(youtube,"sdk-offline");
+  assert.equal(offline.loads.length,2);
+  assert.match(offline.loads[1].storageError,/offline loss/);
+  assert.equal(offline.storage,undefined);
+  assert.deepEqual(offline.loads[0].storage.localStorage,{slot:"saved"});
+  const success=evidence(tap);
+  assert.deepEqual(success.storage,success.loads.at(-1).storage);
+  assert.deepEqual(success.storage.localStorage,{slot:"saved"});
+  assert.deepEqual(read(path.join(job.releaseDir,"release.json")).targets.map(t=>t.platformId),["taptap-play"]);
+});
+
+browserTest("a never-settled IndexedDB snapshot times out on the host before reload",async t=>{
+  const {project,evidence}=setup(t);
+  fs.writeFileSync(path.join(project,"index.html"),`<!doctype html><title>Pending</title>
+    <button onclick="this.textContent='saved'">start</button>
+    <script>indexedDB.databases=()=>new Promise(()=>{});</script>`);
+  const config={adapt:{seed:{localStorage:{slot:"old"}},replay:[
+    {click:"button",expect:"button",text:"saved"},{reload:true,expect:"button",text:"start"}]}};
+  await assert.rejects(replay(browser,project,config,evidence,"itch-io"),
+    {code:"STORAGE_SNAPSHOT_FAILED",message:/超时/});
+  const trace=read(path.join(evidence,"replay.json"));
+  assert.equal(trace.error.location.step,2);
+  assert.equal(trace.loads.length,1);
+  assert.match(trace.storageError,/超时/);
+});
+
+test("a required storage check cannot degrade to an untested candidate without Chromium",async()=>{
+  const step={click:"button",expect:"button",text:"done"};
+  for(const adapt of [{seed:{localStorage:{slot:"1"}},replay:[step]},
+    {replay:[{...step,expectStorage:[{localStorage:"slot",value:"1"}]}]}])
+    await assert.rejects(replay(null,fixture,{adapt}),{code:"STORAGE_SNAPSHOT_FAILED"});
+});
+
+browserTest("a save acknowledgement cannot hide missing progress; frozen checks outlive the project config",async t=>{
+  const {project}=setup(t);
+  fs.writeFileSync(path.join(project,"index.html"),`<!doctype html><title>Saved</title>
+    <button>save</button><script>
+    indexedDB.databases=()=>{throw new Error("unrelated DB locked")};
+    document.querySelector("button").onclick=function(){
+      this.textContent="done";
+      localStorage.debug="unrelated";
+      if(document.querySelector('meta[name=easygame-target]')?.content!=="itch-io") localStorage.slot="24";
+    };
+    document.dispatchEvent(new Event("easygame:ready"));
+    </script>`);
+  const expectStorage=[{localStorage:"slot",value:"24"},{localStorage:"stale",absent:true}];
+  const steps=[{click:"button",expect:"button",text:"done",expectStorage}];
+  const config=path.join(project,"publish.config.json");
+  fs.writeFileSync(config,JSON.stringify({adapt:{replay:steps}}));
+  const job=await build(project,["itch-io","taptap-play"],{mode:"off"});
+  assert.equal(job.status,"partial");
+  const [lost,kept]=job.targets;
+  assert.equal(lost.code,"STORAGE_ASSERTION_FAILED",lost.reason);
+  assert.equal(lost.location.path,"adapt.replay[0].expectStorage[0]");
+  const trace=read(path.join(record("jobs",job.jobId),"targets","itch-io","evidence","replay.json"));
+  assert.equal(trace.steps[0].actual,"done");
+  assert.equal(trace.steps[0].status,"failed");
+  assert.deepEqual(trace.steps[0].observedStorage[0],{localStorage:"slot",absent:true});
+  assert.equal(kept.outcome,"verified");
+  assert.ok(!fs.existsSync(path.join(job.releaseDir,"itch-io")));
+  fs.writeFileSync(config,"{}");
+  const verification=await verifyRelease(job.releaseId,["taptap-play"]);
+  assert.equal(verification.replaySource,"release");
+  assert.equal(verification.targets[0].outcome,"verified");
+  const checked=read(path.join(verification.targets[0].evidence,"replay.json"));
+  assert.deepEqual(checked.steps[0].observedStorage,expectStorage);
+  assert.equal(checked.storage,undefined);
+});
+
+browserTest("typed storage checks distinguish absent records, absent stores and null",async t=>{
+  const paths=setup(t);
+  fs.writeFileSync(path.join(paths.project,"index.html"),
+    `<!doctype html><title>Slots</title><button onclick="this.textContent='done'">save</button>`);
+  const seed={indexedDB:{voyage:{version:2,stores:{bag:[{key:1,value:null},{key:"1",value:2}]}}}};
+  const slot={database:"voyage",store:"bag",key:1};
+  const step={click:"button",expect:"button",text:"done"};
+  const cfg=expectStorage=>({adapt:{seed,replay:[{...step,expectStorage}]}});
+  for(const invalid of [[],[{...slot,absent:true,value:null}],[{...slot,absent:false}],
+    [{...slot,value:1},{...slot,value:2}],[{database:"voyage",version:0}],[{localStorage:"slot",value:24}]]){
+    const trace=await failure(paths,"INVALID_REPLAY",cfg(invalid));
+    assert.equal(trace.steps.length,0);
+  }
+  const matches=[{...slot,value:null},{...slot,key:"1",value:2},{...slot,key:2,absent:true}];
+  await replay(browser,paths.project,cfg(matches),paths.evidence);
+  for(const [expected,actual] of [
+    [{...slot,absent:true},{...slot,value:null}],
+    [{...slot,store:"gone",absent:true},{database:"voyage",store:"gone",missingStore:true}],
+    [{database:"voyage",version:3},{database:"voyage",version:2}]
+  ]) {
+    const trace=await failure(paths,"STORAGE_ASSERTION_FAILED",cfg([expected]));
+    assert.deepEqual(trace.steps[0].observedStorage,[actual]);
+  }
+});
+
+browserTest("lossy IndexedDB snapshots fail closed without losing the replay evidence",async t=>{
+  const paths=setup(t);
+  fs.writeFileSync(path.join(paths.project,"index.html"),`<!doctype html><title>Archive</title>
+    <button>save</button><script>
+    document.querySelector("button").onclick=function(){
+      const open=indexedDB.open("voyage",1);
+      open.onupgradeneeded=()=>open.result.createObjectStore("bag");
+      open.onsuccess=()=>{
+        const tx=open.result.transaction("bag","readwrite");
+        const bag=tx.objectStore("bag");
+        const cycle={}; cycle.self=cycle;
+        for(const [key,value] of Object.entries({cycle,large:12n,map:new Map([["depth",1]]),
+          bad:{depth:NaN},valid:{depth:24}})) bag.put(value,key);
+        tx.oncomplete=()=>{open.result.close();this.textContent="done"};
+      };
+    };
+    </script>`);
+  const cfg=(key,value)=>({adapt:{replay:[{click:"button",expect:"button",text:"done",
+    expectStorage:[{database:"voyage",store:"bag",key,value}]}]}});
+  await replay(browser,paths.project,cfg("valid",{depth:24}),paths.evidence);
+  for(const [key,value] of [["map",{}],["bad",{depth:null}],["cycle",{}],["large",12]]) {
+    const trace=await failure(paths,"STORAGE_SNAPSHOT_FAILED",cfg(key,value));
+    assert.equal(trace.steps[0].actual,"done");
+    assert.match(trace.storageError,/IndexedDB .*JSON/);
+    assert.equal(trace.steps[0].observedStorage,undefined);
+  }
+  const seeded=cfg("valid",{depth:24});
+  seeded.adapt.seed={localStorage:{old:"24"}};
+  const trace=await failure(paths,"STORAGE_SNAPSHOT_FAILED",seeded);
+  assert.equal(trace.steps[0].status,"passed");
+  assert.equal(trace.storage,undefined);
+});
+
+browserTest("a full origin during seeding reports quota before boot, not a malformed save",async t=>{
+  const {project,evidence}=setup(t);
+  const fullBrowser={
+    version:()=>browser.version(),
+    async newContext(options) {
+      const ctx=await browser.newContext(options);
+      await ctx.addInitScript(()=>{
+        if(location.pathname!=="/__easygame-seed") return;
+        const chunk="x".repeat(64*1024);
+        for(let i=0;i<256;i++) {
+          try { localStorage.setItem(`filler-${i}`,chunk); }
+          catch(error) {
+            if(error.name!=="QuotaExceededError") throw error;
+            break;
+          }
+        }
+      });
+      return ctx;
+    }
+  };
+  const config=read(path.join(project,"publish.config.json"));
+  config.adapt.seed={localStorage:{"private-seed-key":"a".repeat(96*1024)}};
+  await assert.rejects(replay(fullBrowser,project,config,evidence),{code:"BROWSER_QUOTA_EXCEEDED"});
+  const trace=read(path.join(evidence,"replay.json"));
+  assert.equal(trace.error.location.path,"adapt.seed");
+  assert.ok(!trace.error.message.includes("private-seed-key"));
+  assert.equal(trace.steps.length,0);
 });
 
 browserTest("seed rejects invalid storage payloads and requires replay steps", async t => {

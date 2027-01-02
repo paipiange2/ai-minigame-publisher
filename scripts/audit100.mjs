@@ -96,10 +96,11 @@ export function checkReplay(evidence,target,steps) {
   }
   assert.ok(evidence.steps.length>0,"Empty replay");
   if(steps) assert.equal(evidence.steps.length,steps.length,"Replay length drift");
-  for(const [i,{step,status,before,actual,events,matched,...action}] of evidence.steps.entries()) {
+  for(const [i,{step,status,before,actual,events,matched,observedStorage,...action}] of evidence.steps.entries()) {
     assert.equal(step,i+1);
     assert.equal(status,"passed");
     if(steps) assert.deepEqual(action,steps[i],`Replay step ${step} drift`);
+    assert.deepEqual(observedStorage,action.expectStorage,`Replay storage drift at step ${step}`);
     assert.equal(typeof action.text,"string");
     assert.equal(actual,action.text,`Replay assertion ${step} failed`);
     if(action.requireChange) assert.notEqual(before,actual,`Replay step ${step} had no effect`);

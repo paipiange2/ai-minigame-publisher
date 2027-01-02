@@ -22,7 +22,7 @@ function sameJSON(value, decoded) {
   });
 }
 
-function snapshot(data) {
+export function snapshot(data) {
   const raw = JSON.stringify(data);
   if (!sameJSON(data, JSON.parse(raw))) throw new TypeError("Lossy JSON save");
   return raw;
@@ -41,7 +41,7 @@ function result(state, data = null) {
 /** Synchronous localStorage reader. Only migrated/recovered results can write.
  * Migrations return the next version's JSON data; validate must return true.
  */
-export function createSaveStore({ storage, key, version, validate, migrations = {} }) {
+export function createSaveStore({ storage, key, version, validate, migrations = {}, isIntact = () => true }) {
   if (typeof storage?.getItem !== "function" || typeof storage.setItem !== "function" ||
       typeof key !== "string" || !key || !isVersion(version) || typeof validate !== "function") {
     throw new TypeError("Invalid save store configuration");
@@ -55,6 +55,7 @@ export function createSaveStore({ storage, key, version, validate, migrations = 
     if (raw === null) return null;
     const save = parse(raw);
     if (save?.version > version) throw new Error("Future save version");
+    if (isIntact(raw) !== true) return null;
     if (!isVersion(save?.version) || !Object.hasOwn(save, "data")) return null;
     let data = snapshot(save.data);
     for (let from = save.version; from < version; from++) {

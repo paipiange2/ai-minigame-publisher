@@ -2,10 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { observeStorage, validateStorageChecks } from "./storage-assertions.mjs";
 import { loadIdentityError } from "./load-identity.mjs";
 import { fail, inside, inventory } from "./snapshot.mjs";
 import { executableScript, htmlScripts, maskInertHtml, scriptSrc } from "./html-scripts.mjs";
 import { crazyMock, crazySdk, checkCrazy } from "./crazygames.mjs";
+
+const quotaMessage="浏览器配额不足，请检查可用存储空间后重试";
 
 function diagnostic(code, message, location) {
   const { file, line, step } = location;
@@ -102,7 +106,7 @@ const actions = [...inputs, "advanceMs", "resize", "reload", "reopen"];
 const navigation = action => action==="reload" || action==="reopen";
 const userInput = action => inputs.includes(action);
 const fields = new Set([...actions, "expect", "text", "position", "to", "key", "timeoutMs", "id", "name",
-  "lifecycle", "requireChange", "stableMs"]);
+  "lifecycle", "requireChange", "stableMs", "expectStorage"]);
 const actionOf = step => actions.find(key => Object.hasOwn(step, key));
 const selector = s => typeof s === "string" && s.trim() && s.length <= 512;
 const point = p => [p?.x, p?.y].every(n => Number.isFinite(n) && n >= 0 && n < 1);
@@ -122,6 +126,7 @@ function validateSteps(steps, crazy) {
     if (!selector(s?.expect) || typeof s.text !== "string") invalid("需要 expect 选择器与 text 字符串");
     const unknown = Object.keys(s).find(k=>!fields.has(k));
     if (unknown) invalid(`未知回放字段 ${unknown}`);
+    if (Object.hasOwn(s,"expectStorage")) validateStorageChecks(s.expectStorage,invalid);
     if (s.lifecycle!==undefined && !["start","pause","resume","end"].includes(s.lifecycle)) invalid("未知生命周期事件");
     const selected = actions.filter(key => Object.hasOwn(s,key));
     const [action] = selected;
@@ -267,40 +272,52 @@ async function seedStorage(page, seed, url) {
         });
       }
       return null;
-    } catch (err) { return err && (err.message || String(err)); }
+    } catch (err) {
+      return err?.name==="QuotaExceededError" ? {quota:true} : {message:err?.message || String(err)};
+    }
   }, payload);
-  if (error) throw diagnostic("INVALID_REPLAY", `初始化存档失败：${error}`, { file:"publish.config.json", path:"adapt.seed" });
+  const location={file:"publish.config.json",path:"adapt.seed"};
+  if (error?.quota) throw diagnostic("BROWSER_QUOTA_EXCEEDED",quotaMessage,location);
+  if (error) throw diagnostic("INVALID_REPLAY", `初始化存档失败：${error.message}`, location);
 }
 
-async function readStorage(surface) {
+async function readStorage(surface,checks) {
+  // Never pass expected values into the game. A step only needs the selected
+  // keys; loading an unrelated DB can block behind its versionchange lock.
+  const selection=checks?.map(({localStorage,database,store,key})=>({localStorage,database,store,key}));
   // Return entry arrays from the page; host serialization drops names such as "__proto__".
-  const raw = await surface.evaluate(async () => {
-    const needsJson = value => {
-      const stack = [value], seen = new Set();
-      while (stack.length) {
-        const item = stack.pop();
-        if (item === null || typeof item !== "object" || seen.has(item)) continue;
-        seen.add(item);
-        if (Object.hasOwn(item, "__proto__")) return true;
-        if (Array.isArray(item)) stack.push(...item);
-        else if (Object.getPrototypeOf(item) === Object.prototype || Object.getPrototypeOf(item) === null)
-          for (const key of Object.keys(item)) stack.push(item[key]);
+  const raw = await surface.evaluate(async selection => {
+    // IndexedDB can store much more than a JSON report. Check the original
+    // value (before toJSON) so a Date, Map or NaN cannot match a lossy copy.
+    function jsonField(key, value) {
+      const item=this[key];
+      if (item===null || typeof item==="string" || typeof item==="boolean" ||
+          (Number.isFinite(item) && !Object.is(item,-0))) return value;
+      if (typeof item==="object") {
+        if (Array.isArray(item)) {
+          if (Object.keys(item).length===item.length) return value;
+        } else if ([Object.prototype,null].includes(Object.getPrototypeOf(item))) return value;
       }
-      return false;
-    };
-    const encodeRow = row => {
-      if (!needsJson(row.value)) return [row.key, "raw", row.value];
-      try {
-        const json = JSON.stringify(row.value);
-        if (json !== undefined) return [row.key, "json", json];
-      } catch { /* Non-JSON values stay raw. */ }
-      return [row.key, "raw", row.value];
-    };
+      throw new TypeError("Non-JSON IndexedDB field");
+    }
     const dump = storage => Array.from({ length: storage.length }, (_, i) => storage.key(i)).sort()
       .map(key => [key, storage.getItem(key)]);
-    const result = { localStorage: dump(localStorage), sessionStorage: dump(sessionStorage), indexedDB: [] };
-    const listed = typeof indexedDB.databases === "function" ? await indexedDB.databases() : [];
+    const result = { localStorage: [], sessionStorage: [], indexedDB: [] };
+    if (selection) {
+      for (const {localStorage:key} of selection) {
+        if (key===undefined) continue;
+        const value=localStorage.getItem(key);
+        if (value!==null) result.localStorage.push([key,value]);
+      }
+      if (!selection.some(s=>s.database!==undefined)) return result;
+    } else {
+      result.localStorage=dump(localStorage);
+      result.sessionStorage=dump(sessionStorage);
+    }
+    const listed = await indexedDB.databases();
     for (const { name, version } of listed.filter(db => db.name).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      const requested=selection?.filter(s=>s.database===name);
+      if (requested?.length===0) continue;
       const db = await new Promise((resolve, reject) => {
         // A game can delete or replace a DB between enumeration and open.
         // Snapshot collection must never recreate or upgrade it.
@@ -311,7 +328,7 @@ async function readStorage(surface) {
       });
       try {
         if (db.version !== version) throw new Error("IndexedDB version changed during snapshot");
-        const names = [...db.objectStoreNames].sort();
+        const names = [...db.objectStoreNames].filter(s=>!requested || requested.some(r=>r.store===s)).sort();
         const stores = names.map(store => [store, []]);
         // One transaction keeps a checkpoint and its backup consistent.
         if (names.length) await new Promise((resolve,reject) => {
@@ -319,23 +336,30 @@ async function readStorage(surface) {
           tx.oncomplete = () => resolve();
           tx.onabort = () => reject(tx.error || new Error("IndexedDB snapshot aborted"));
           for (const [store, rows] of stores) {
-            const cursor = tx.objectStore(store).openCursor();
-            cursor.onsuccess = () => {
-              const current = cursor.result;
-              if (!current) return;
-              rows.push(encodeRow(current));
-              current.continue();
-            };
+            const keys=requested?requested.filter(r=>r.store===store).map(r=>r.key):[undefined];
+            for (const key of keys) {
+              const cursor = tx.objectStore(store).openCursor(key);
+              cursor.onsuccess = () => {
+                const current = cursor.result;
+                if (!current) return;
+                try {
+                  rows.push(JSON.stringify({key:current.key,value:current.value},jsonField));
+                } catch {
+                  reject(new Error("IndexedDB 记录无法无损保存为 JSON"));
+                  tx.abort();
+                  return;
+                }
+                if (!requested) current.continue();
+              };
+            }
           }
         });
         result.indexedDB.push([name, stores, db.version]);
       } finally { db.close(); }
     }
     return result;
-  });
-  const decodeRows = rows => rows.map(([key, type, value]) => ({
-    key, value: type === "json" ? JSON.parse(value) : value
-  }));
+  },selection);
+  const decodeRows = rows => rows.map(row=>JSON.parse(row));
   return {
     localStorage: Object.fromEntries(raw.localStorage),
     sessionStorage: Object.fromEntries(raw.sessionStorage),
@@ -474,6 +498,16 @@ async function runSteps(page, steps, trace, demo = false) {
     }
     if (s.requireChange && record.before === record.actual) {
       throw diagnostic("REPLAY_NO_EFFECT", `${s.expect} 本步输入未改变断言文本 ${JSON.stringify(record.actual).slice(0,200)}`, location);
+    }
+    if (s.expectStorage) {
+      const storage=await page.snapshotStorage(record.step,s.expectStorage);
+      page.checkErrors();
+      record.observedStorage=observeStorage(s.expectStorage,storage);
+      const mismatch=s.expectStorage.findIndex((expected,j)=>!isDeepStrictEqual(expected,record.observedStorage[j]));
+      if (mismatch!==-1) {
+        const at=`${location.path}.expectStorage[${mismatch}]`;
+        throw diagnostic("STORAGE_ASSERTION_FAILED",`${at} 存档与预期不符`,{...location,path:at});
+      }
     }
     if (navigation(action)) await page.capture();
     page.checkErrors();
@@ -615,10 +649,14 @@ function scriptLocation(err) {
 
 // Serve bytes from the unpacked archive only. No localhost access or live SDK calls.
 export async function replay(browser, root, config, evidence, platformId = "source", recorder = null) {
-  if (!browser) return { status:"not_run", reason:"未安装可选的 playwright-core 与 Chromium" };
-  const tree = inventory(root);
   const steps = config?.adapt?.replay;
   const seed = config?.adapt?.seed;
+  if (!browser) {
+    if (seed!==undefined || (Array.isArray(steps) && steps.some(s=>s?.expectStorage!==undefined)))
+      fail("STORAGE_SNAPSHOT_FAILED","存档验收需要 playwright-core 与 Chromium");
+    return { status:"not_run", reason:"未安装可选的 playwright-core 与 Chromium" };
+  }
+  const tree = inventory(root);
   const html = fs.readFileSync(path.join(root,"index.html"),"utf8");
   const demo = !steps && /<script\b[^>]*\bid=["']easygame-rules["']/i.test(html)
     && /<canvas\b[^>]*\bid=["']stage["']/i.test(html);
@@ -666,6 +704,25 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
   }
   const seedUrl = `${origin}/__easygame-seed`;
   let surface;
+  async function snapshotStorage(nextStep,checks) {
+    // A pending IDB upgrade can leave open() waiting indefinitely. The
+    // deadline belongs to the host, independent of the game's clock.
+    let timer;
+    try {
+      return await Promise.race([readStorage(surface,checks),new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(new Error("存档读取超时（5 秒）")),5000);
+      })]);
+    } catch (err) {
+      trace.storageError=err.message;
+      const load=trace.loads?.at(-1);
+      if (load) load.storageError=err.message;
+      const location=nextStep?stepLocation(steps[nextStep-1],nextStep-1):entry;
+      throw diagnostic("STORAGE_SNAPSHOT_FAILED",
+        `${checks?"步骤":nextStep?"导航前":"最终"}存档快照读取失败：${err.message}`,location);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   const ctx = await browser.newContext({ viewport, deviceScaleFactor:2, locale:"en-US",
     hasTouch:Array.isArray(steps) && steps.some(s=>s?.tap || s?.swipe),
     acceptDownloads:false, serviceWorkers:"block", permissions:[] });
@@ -707,6 +764,12 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
         reportError("RESOURCE_ERROR", "资源加载或解码失败", { file });
       });
       fresh.on("pageerror", err=>{
+        // Chromium includes the storage key in the exception text. A full
+        // origin is not a source defect, even in the full patch protocol.
+        if (err.name==="QuotaExceededError") {
+          reportError("BROWSER_QUOTA_EXCEEDED",quotaMessage,scriptLocation(err));
+          return;
+        }
         const type=/^(?:Type|Reference|Syntax|Range)Error$/.test(err.name)?`${err.name}: `:"";
         reportError("PAGE_ERROR",type+err.message,scriptLocation(err));
       });
@@ -756,7 +819,7 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
     });
     // A later boot must neither compensate for a missing SDK call nor make
     // a valid earlier boot look like a duplicate. Keep the aggregate trace too.
-    async function finishLoad() {
+    async function finishLoad(nextStep) {
       checkErrors();
       const load = trace.loads?.at(-1);
       if (load) load.resourceEnd = trace.resources.length;
@@ -770,9 +833,15 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
           throw diagnostic("SDK_READY_MISMATCH", `SDK 加载次数异常 (${status})：${attempts.length}`, location);
         }
       }
-      if (load && seed) load.storage = await readStorage(surface);
+      if (seed) {
+        const storage=await snapshotStorage(nextStep);
+        if (load) load.storage=storage;
+        // The final load and the final report describe the same checkpoint.
+        if (!nextStep) trace.storage=storage;
+        checkErrors();
+      }
     }
-    surface = { checkErrors, navigate, async capture() {
+    surface = { checkErrors, navigate, snapshotStorage, async capture() {
       const load = trace.loads?.at(-1);
       const file = load?.step ? `${steps[load.step-1].reopen?"reopen":"reload"}-${load.step}.png` : "start.png";
       await captureFrame(surface,path.join(evidence,file));
@@ -780,7 +849,7 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
     }};
     async function navigate(step = 0,action) {
       const previous = trace.loads?.at(-1);
-      if (previous) await finishLoad();
+      if (previous) await finishLoad(step);
       if (action==="reopen") {
         // Retain origin storage, not the previous page's sessionStorage,
         // timers, JS globals or opener. Preserve any replayed viewport change.
@@ -836,15 +905,6 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
     const title = await surface.title();
     await finishLoad();
     if (!offline && crazy) checkCrazy(trace,steps);
-    // Without reload/reopen steps there is no per-load snapshot, so the final
-    // read is the only proof of retained storage. A failed read must not seal.
-    if (seed && !trace.loads) {
-      try { trace.storage = await readStorage(surface); }
-      catch (err) {
-        trace.storageError = err.message;
-        throw diagnostic("STORAGE_SNAPSHOT_FAILED", `最终存档快照读取失败：${err.message}`, entry);
-      }
-    }
     trace.status = interaction ? "passed" : "not_run";
     return {status:trace.status, reason:interaction?undefined:"首屏已显示，暂无可验证的交互脚本", boot:true,
       environment:"browser", embedded, viewport, sdk:trace.environment==="mock-sdk"?"simulated":undefined,
@@ -859,9 +919,9 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
     throw Object.assign(problem,{ platformId, phase:"validating" });
   } finally {
     recorder?.stop();
-    if (seed && surface?.evaluate && trace.storage === undefined && !trace.storageError) {
-      try { trace.storage = await readStorage(surface); }
-      catch (err) { trace.storageError = err.message; }
+    if (trace.error && seed && surface?.evaluate && trace.storage===undefined && trace.storageError===undefined) {
+      try { trace.storage=await snapshotStorage(); }
+      catch { /* Keep the original interaction error and the snapshot diagnostic. */ }
     }
     await ctx.close();
     const last = trace.loads?.at(-1);

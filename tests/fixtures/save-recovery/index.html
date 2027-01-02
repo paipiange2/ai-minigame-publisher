@@ -8,10 +8,10 @@
 <button id="race">模拟另一标签保存</button>
 <button id="both">模拟双档损坏</button>
 <script type="module">
-import { createSaveStore } from "./save-store.mjs";
+import { createStore, write } from "./driver.mjs";
 const key = "voyage";
-const store = createSaveStore({
-  storage: localStorage, key, version: 3,
+const store = createStore({
+  key, version: 3,
   migrations: {
     1: old => ({ depth: old.meters, shells: old.bag }),
     2: old => ({ depth: old.depth, inventory: { shells: old.shells } })
@@ -19,25 +19,24 @@ const store = createSaveStore({
   validate: save => [save?.depth, save?.inventory?.shells].every(v => Number.isSafeInteger(v) && v >= 0)
 });
 const status = document.querySelector("#status");
-const preview = store.load();
+const preview = await store.load();
 const labels = { migrated:"可升级", recovered:"可恢复", ok:"继续", blocked:"存档受保护", empty:"新航程" };
 status.textContent = labels[preview.state] + (preview.data ?
   ` · ${preview.data.depth} 米 · ${preview.data.inventory.shells} 枚` : "");
-document.querySelector("#apply").onclick = () => {
-  try { status.textContent = preview.commit() ? "已写入" : "无需写入"; }
+document.querySelector("#apply").onclick = async () => {
+  try { status.textContent = await preview.commit() ? "已写入" : "无需写入"; }
   catch { status.textContent = "未写入"; }
 };
-document.querySelector("#damage").onclick = () => {
-  localStorage.setItem(key, '{"version":3,"data":');
+document.querySelector("#damage").onclick = async () => {
+  await write({[key]:'{"version":3,"data":'});
   status.textContent = "写入中断";
 };
-document.querySelector("#race").onclick = () => {
-  localStorage.setItem(key, JSON.stringify({version:3,data:{depth:58,inventory:{shells:9}}}));
+document.querySelector("#race").onclick = async () => {
+  await write({[key]:JSON.stringify({version:3,data:{depth:58,inventory:{shells:9}}})});
   status.textContent = "外部进度已更新";
 };
-document.querySelector("#both").onclick = () => {
-  localStorage.setItem(key, '{"version":3,"data":{"depth":-1}}');
-  localStorage.setItem(key+".bak", "invalid");
+document.querySelector("#both").onclick = async () => {
+  await write({[key]:'{"version":3,"data":{"depth":-1}}',[key+".bak"]:"invalid"});
   status.textContent = "双档损坏";
 };
 document.dispatchEvent(new Event("easygame:ready"));

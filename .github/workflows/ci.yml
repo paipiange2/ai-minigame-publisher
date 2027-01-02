@@ -86,6 +86,12 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei ffmpeg
+      - name: Install FFmpeg on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress --limit-output
+          ffmpeg -version | Select-Object -First 1
       - name: Replay the packaged game in Chromium
         shell: bash
         run: |
@@ -96,8 +102,13 @@ jobs:
           node scripts/check-saves.mjs
           node scripts/check-save-races.mjs
           node scripts/check-save-migration.mjs
-          node --test tests/adapt-save-store.test.mjs
+          node --test tests/adapt-save-store.test.mjs tests/adapt-idb-store.test.mjs tests/adapt-save-quota.test.mjs
           node scripts/check-save-recovery.mjs
+          node scripts/check-save-recovery.mjs --indexed
+          node scripts/check-save-recovery.mjs --ordered
+          node scripts/check-save-recovery.mjs --slots
+          node scripts/check-save-recovery.mjs --import
+          node scripts/check-idb-upgrade.mjs
       - name: Smoke-test four games on six platforms
         if: github.event_name != 'workflow_dispatch'
         run: node scripts/compat.mjs
@@ -131,5 +142,10 @@ jobs:
             runs/migration-*/verifications/**/replay.json
             runs/migration-*/verifications/**/sdk-offline/replay.json
             runs/recovery-*/report.json
-            runs/recovery-*/jobs/**/replay.json
-            runs/recovery-*/verifications/**/replay.json
+            runs/recovery-*/jobs/**
+            runs/recovery-*/releases/**
+            runs/recovery-*/verifications/**
+            runs/idb-upgrade-*/report.json
+            runs/idb-upgrade-*/jobs/**
+            runs/idb-upgrade-*/releases/**
+            runs/idb-upgrade-*/verifications/**

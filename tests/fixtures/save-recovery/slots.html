@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>双航线日志</title></head>
+<body>
+<p id="status"></p>
+<button id="apply">确认甲档升级或恢复</button>
+<button id="hold">乙档开始结算</button>
+<button id="save">甲档保存</button>
+<button id="finish">乙档完成结算</button>
+<button id="damage">模拟甲档数值损坏</button>
+<button id="swap">模拟乙档错写入甲档</button>
+<button id="clear">清除甲档</button>
+<button id="both">模拟乙档双损坏</button>
+<script type="module">
+import { createIndexedSaveSlot, saveSlotKey } from "./idb-save-store.mjs";
+import { open, write } from "./driver.mjs";
+const db=await open();
+db.onversionchange=()=>db.close();
+const namespace="航海", a="海港", b="海港.bak";
+const create=slot=>createIndexedSaveSlot({
+  db,store:"slots",namespace,slot,version:2,
+  migrations:{1:old=>({depth:old.meters})},
+  validate:d=>Number.isSafeInteger(d?.depth) && d.depth>=0
+});
+const [left,right]=await Promise.all([create(a).load(),create(b).load()]);
+const label=view=>({migrated:"升级",recovered:"恢复",ok:"继续",blocked:"锁定",empty:"新建"})[view.state]+(view.data?.depth??"");
+const status=document.querySelector("#status");
+status.textContent=`甲${label(left)} / 乙${label(right)}`;
+const on=(id,fn)=>document.getElementById(id).onclick=fn;
+let pending;
+on("apply",async ()=>{
+  if(await left.commit()) status.textContent="甲已写入";
+});
+on("hold",async ()=>{
+  pending=await right.beginSave();
+  status.textContent="乙等待中";
+});
+on("save",async ()=>{
+  const ticket=await left.beginSave();
+  if(await ticket.commit({depth:48})) status.textContent="甲已保存48";
+});
+on("finish",async ()=>{
+  if(await pending.commit({depth:72})) status.textContent="乙已保存72";
+});
+on("clear",async ()=>{
+  if(await left.clear()) status.textContent="甲已清档";
+});
+const ka=saveSlotKey(namespace,a),kb=saveSlotKey(namespace,b);
+function read(key) {
+  return new Promise((resolve,reject)=>{
+    const req=db.transaction("slots").objectStore("slots").get(key);
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error);
+  });
+}
+on("damage",async ()=>{
+  const save=JSON.parse(await read(ka));
+  save.data.depth=99;
+  await write({[ka]:JSON.stringify(save)});
+  status.textContent="甲数值已改变";
+});
+on("swap",async ()=>{
+  await write({[ka]:await read(kb)});
+  status.textContent="乙档已错写";
+});
+on("both",async ()=>{
+  await write({[kb]:(await read(kb)).replace('"depth":72','"depth":71'),
+    [kb+".bak"]:(await read(kb+".bak")).replace('"depth":32','"depth":31')});
+  status.textContent="乙双档已损坏";
+});
+document.dispatchEvent(new Event("easygame:ready"));
+</script>
+</body></html>

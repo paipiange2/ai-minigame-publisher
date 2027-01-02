@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>导入旧航海日志</title></head>
+<body>
+<p id="status"></p>
+<button id="empty">尝试导入空档</button>
+<button id="blocked">检查受保护的旧档</button>
+<button id="source">模拟预览后旧档变化</button>
+<button id="target">模拟预览后目标被占用</button>
+<button id="apply">导入甲档</button>
+<button id="repeat">重复确认甲档</button>
+<button id="recover">从旧备份导入乙档</button>
+<button id="retry">重新导入甲档</button>
+<button id="clear">清除甲档</button>
+<script type="module">
+import { createIndexedSaveSlot, saveSlotKey } from "./idb-save-store.mjs";
+import { open, write } from "./driver.mjs";
+const db=await open();
+db.onversionchange=()=>db.close();
+const namespace="航海";
+const create=slot=>createIndexedSaveSlot({
+  db,store:"slots",namespace,slot,version:2,
+  migrations:{1:old=>({depth:old.meters})},
+  validate:data=>Number.isSafeInteger(data?.depth) && data.depth>=0
+});
+const a=create("海港"),b=create("灯塔");
+const [left,right,p,q]=await Promise.all([
+  a.load(),b.load(),a.previewImport({key:"p"}),b.previewImport({key:"q"})
+]);
+const status=document.querySelector("#status");
+function label(view,preview) {
+  const current=view.state==="empty"?"新建":view.state==="ok"?`继续${view.data.depth}`:"异常";
+  const plan={ready:"可导入",recovered:"可恢复",occupied:"已占用"}[preview.state];
+  return `${current}·${plan}${preview.data===null?"":preview.data.depth}`;
+}
+status.textContent=`甲${label(left,p)} / 乙${label(right,q)}`;
+const on=(id,handler)=>document.getElementById(id).onclick=handler;
+async function rejected(preview) {
+  if(await preview.commit().then(()=>true,()=>false)) throw new Error("导入必须拒绝提交");
+}
+async function denied(slot,key,state) {
+  const preview=await slot.previewImport({key});
+  if(preview.state!==state || preview.data!==null) throw new Error(`导入状态不符：${key}`);
+  await rejected(preview);
+}
+on("empty",async ()=>{
+  const preview=await a.previewImport({key:"missing"});
+  if(preview.state==="empty" && preview.data===null && await preview.commit()===false)
+    status.textContent="没有旧档可导入";
+});
+on("blocked",async ()=>{
+  for(const key of ["future","invalid","checked",saveSlotKey(namespace,"预留")])
+    await denied(a,key,"blocked");
+  status.textContent="四种旧档均受保护";
+});
+// Change exactly one key per preview from the driver's separate connection.
+const changes={"":'{"version":2,"data":{"depth":55}}',".bak":'{"version":2,"data":{"depth":12}}',
+  ".corrupt":"旧损坏记录",".rev":"7",".schema":"2"};
+on("source",async ()=>{
+  for(const [suffix,value] of Object.entries(changes)) {
+    const preview=await a.previewImport({key:"race"});
+    if(preview.state!=="ready") throw new Error("旧档未就绪");
+    await write({["race"+suffix]:value});
+    await rejected(preview);
+  }
+  status.textContent="旧档五键变化均已拦截";
+});
+on("target",async ()=>{
+  for(const [suffix,value] of Object.entries(changes)) {
+    const name="冲突"+suffix,slot=create(name);
+    const preview=await slot.previewImport({key:"p"});
+    if(preview.state!=="ready") throw new Error("目标不是空档");
+    await write({[saveSlotKey(namespace,name)+suffix]:value});
+    await rejected(preview);
+    await denied(slot,"p","occupied");
+  }
+  status.textContent="目标五键变化均已拦截";
+});
+on("apply",async ()=>{
+  if(await p.commit()===true) status.textContent="甲已导入";
+});
+on("repeat",async ()=>{
+  if(await p.commit()===false) status.textContent="甲未重复写入";
+});
+on("recover",async ()=>{
+  if(await q.commit()===true) status.textContent="乙已从备份导入";
+});
+on("retry",async ()=>{
+  await denied(a,"p","occupied");
+  status.textContent="甲拒绝重新导入";
+});
+on("clear",async ()=>{
+  if(await left.clear()) status.textContent="甲已清档";
+});
+document.dispatchEvent(new Event("easygame:ready"));
+</script>
+</body></html>

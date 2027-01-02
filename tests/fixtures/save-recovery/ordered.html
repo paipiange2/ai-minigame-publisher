@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>航海日志</title></head>
+<body>
+<p id="status"></p>
+<button id="apply">确认迁移或恢复</button>
+<button id="slow">开始旧请求</button>
+<button id="fast">保存新进度</button>
+<button id="finish">返回旧结果</button>
+<button id="peer">另一连接保存</button>
+<button id="damage">损坏主档</button>
+<button id="clear">清空本档</button>
+<button id="peerClear">另一连接清空本档</button>
+<button id="legacy">旧版尝试新建</button>
+<script type="module">
+import { createStore, write, open } from "./driver.mjs";
+const options = {
+  ordered:true, key:"voyage", version:2,
+  migrations:{1:old=>({depth:old.meters,shells:old.bag})},
+  validate:data=>[data?.depth,data?.shells].every(n=>Number.isSafeInteger(n) && n>=0)
+};
+const status = document.querySelector("#status");
+const preview = await createStore(options).load();
+const labels = {migrated:"可升级",recovered:"可恢复",ok:"继续"};
+status.textContent = preview.state==="empty" ? "新航程" : `${labels[preview.state]} · ${preview.data.depth} 米`;
+const on = (id, handler) => document.getElementById(id).onclick=handler;
+let release, pending;
+on("apply",async ()=>{
+  if(await preview.commit()) status.textContent="已写入";
+});
+on("slow",async ()=>{
+  const ticket=await preview.beginSave();
+  const gate=new Promise(resolve=>{release=resolve});
+  pending=gate.then(()=>ticket.commit({depth:12,shells:2}));
+  status.textContent="旧请求等待中";
+});
+on("fast",async ()=>{
+  const ticket=await preview.beginSave();
+  if(await ticket.commit({depth:58,shells:9})) status.textContent="新进度已写入";
+});
+on("finish",async ()=>{
+  release();
+  try { await pending; status.textContent="旧结果覆盖了进度"; }
+  catch(error) {
+    if(!/superseded|changed/.test(error.message)) throw error;
+    status.textContent="旧结果已拒绝";
+  }
+});
+on("peer",async ()=>{
+  const db=await open();
+  try {
+    const peer=await createStore(options,db).load();
+    const ticket=await peer.beginSave();
+    if(await ticket.commit({depth:77,shells:11})) status.textContent="外部进度已写入";
+  } finally { db.close(); }
+});
+on("clear",async ()=>{
+  if(await preview.clear()) status.textContent="已清档";
+});
+on("peerClear",async ()=>{
+  const db=await open();
+  try {
+    const peer=await createStore(options,db).load();
+    if(await peer.clear()) status.textContent="外部已清档";
+  } finally { db.close(); }
+});
+on("legacy",async ()=>{
+  const db=await open();
+  try {
+    const legacy=await createStore({...options,version:1,validate:data=>Number.isSafeInteger(data?.meters)},db).load();
+    if(legacy.state!=="blocked" || legacy.beginSave || legacy.clear) throw new Error("旧版不应允许写入");
+    status.textContent="旧版已拦截";
+  } finally { db.close(); }
+});
+on("damage",async ()=>{
+  await write({voyage:'{"version":3,"data":'});
+  status.textContent="写入中断";
+});
+document.dispatchEvent(new Event("easygame:ready"));
+</script>
+</body></html>

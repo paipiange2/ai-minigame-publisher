@@ -246,17 +246,17 @@ YouTube 包在游戏代码之前加载[官方 SDK](https://developers.google.com
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/LinYjie">
-                    <img src="https://avatars.githubusercontent.com/u/88996819?v=4" width="80;" alt="LinYjie"/>
-                    <br />
-                    <sub><b>YuY</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/lai-bluejay">
                     <img src="https://avatars.githubusercontent.com/u/11958187?v=4" width="80;" alt="lai-bluejay"/>
                     <br />
                     <sub><b>laihongchang</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/LinYjie">
+                    <img src="https://avatars.githubusercontent.com/u/88996819?v=4" width="80;" alt="LinYjie"/>
+                    <br />
+                    <sub><b>YuY</b></sub>
                 </a>
             </td>
             <td align="center">

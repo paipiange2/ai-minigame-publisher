@@ -488,7 +488,7 @@
     <div class="panel">
       <div class="row">
         <div><h2>发布素材中心</h2><div class="muted" id="promoGame">请先选择游戏</div></div>
-        <div class="row-start"><button class="btn" id="promoCheck">仅体检 18 个平台</button><button class="btn primary" id="promoRun">生成所选内容</button></div>
+        <div class="row-start"><button class="btn" id="promoDoctor">代码适配体检</button><button class="btn" id="promoCheck">仅体检 18 个平台</button><button class="btn primary" id="promoRun">生成所选内容</button></div>
       </div>
       <div class="promo-options">
         <div><h3>生成内容</h3><div class="row-start">
@@ -894,7 +894,7 @@ function resetAdapt() {
 function setupAdapt(ids) {
   if (!ids?.length) return;
   adaptEl("adaptPanel").classList.remove("hidden");
-  const optIn = new Set(["douyin-xiaozhan"]);
+  const optIn = new Set(["douyin-xiaozhan", "wechat-minigame"]);
   adaptEl("adaptChoices").innerHTML = ids.map(id =>
     `<label><input type="checkbox" ${optIn.has(id) ? "" : "checked"} value="${esc(id)}"> ${esc(STATE.platforms.find(p => p.id === id)?.name || id)}</label>`).join("");
   adaptEl("adaptChoices").onchange = resetAdapt;
@@ -935,14 +935,14 @@ function renderAdapt(job, release) {
       <details><summary>${t.changes ? "改动与检查" : "适配计划"}</summary>
         ${esc(t.steps?.join(" → "))}
         ${(t.changes || []).map(c => c.mode
-          ? `<div>${esc(c.file)} · 模式 ${esc(c.mode)} · ${esc(c.feedOrientation || c.orientation)} / ${esc(c.detailEntryMode)}</div>`
+          ? `<div>${esc(c.file)} · 模式 ${esc(c.mode)} · ${esc(c.feedOrientation || c.orientation)}${c.detailEntryMode ? ` / ${esc(c.detailEntryMode)}` : ""}${c.appId ? ` · AppID ${esc(c.appId)}` : ""}</div>`
           : `<div>${esc(c.file)} · ${c.bytes ?? 0} B · ${esc(c.sdk || "布局适配")}</div>`).join("")}
-        ${t.checks ? `<div>资源：${esc(t.checks.assets)} · ZIP：${esc(t.checks.zip)} · 试玩：${esc(t.checks.browser.status)}${t.checks.browser.cliVersion ? ` · 抖音 CLI ${esc(t.checks.browser.cliVersion)}（双 DPR 错位：${t.checks.browser.feed?.dprLayoutMismatch ? "是" : "否"}，真机：${esc(t.checks.browser.deviceValidation || "未验证")}）` : ""}</div>` : ""}
+        ${t.checks ? `<div>资源：${esc(t.checks.assets)} · ZIP：${esc(t.checks.zip)} · 试玩：${esc(t.checks.browser.status)}${t.checks.browser.cliVersion ? ` · 抖音 CLI ${esc(t.checks.browser.cliVersion)}（双 DPR 错位：${t.checks.browser.feed?.dprLayoutMismatch ? "是" : "否"}，真机：${esc(t.checks.browser.deviceValidation || "未验证")}）` : ""}${t.platformId === "wechat-minigame" && t.checks.browser.budget ? ` · 主包 ${(t.checks.browser.budget.mainPackageBytes / 1024).toFixed(1)} KB / 总包 ${(t.checks.browser.budget.totalBytes / 1024).toFixed(1)} KB · DevTools：${esc(t.checks.official)} · 真机：${esc(t.checks.browser.deviceValidation || "not_verified")}` : ""}</div>` : ""}
         <div class="muted">${esc(t.guide)}</div>
       </details>
       ${artifact ? `<div class="row-start" style="margin-top:6px">
         ${status==="verified"?`<label><input type="checkbox" data-deliver="${esc(t.platformId)}"> 选入发布</label>`:""}
-        ${artifact.previewUrl ? `<a class="btn sm" href="${esc(artifact.previewUrl)}" target="_blank" rel="noopener noreferrer">试玩</a>` : `<span class="muted small">需用抖音小站 CLI 模拟器/真机预览</span>`}
+        ${artifact.previewUrl ? `<a class="btn sm" href="${esc(artifact.previewUrl)}" target="_blank" rel="noopener noreferrer">试玩</a>` : `<span class="muted small">${t.platformId === "wechat-minigame" ? "需用微信开发者工具/真机预览" : "需用抖音小站 CLI 模拟器/真机预览"}</span>`}
         <button class="btn sm" data-check="${esc(t.platformId)}">复验此包</button>
         <a class="btn sm" href="${esc(artifact.downloadUrl)}" download>下载${status === "candidate" ? "候选" : ""} ZIP · ${(artifact.zipBytes / 1024).toFixed(1)} KB</a>
       </div>` : ""}
@@ -1455,6 +1455,7 @@ let promoEpoch=0;
 promoEl('promoLocales').innerHTML=Object.entries(promoLocales).map(([key,label],index)=>`<label><input type="checkbox" name="promoLang" value="${key}" ${index<2?'checked':''}> ${label}</label>`).join('');
 promoEl('promoSettings').onclick=()=>switchTab('ai');
 promoEl('promoAIArt').onchange=()=>promoEl('promoImageOptions').classList.toggle('hidden',!promoEl('promoAIArt').checked);
+promoEl('promoDoctor').onclick=()=>runProjectDoctor();
 promoEl('promoCheck').onclick=()=>runPromo(true);
 promoEl('promoRun').onclick=()=>runPromo(false);
 function resetPromo(name) {
@@ -1463,7 +1464,62 @@ function resetPromo(name) {
   promoEl('promoKit').classList.add('hidden');
   promoEl('promoReport').classList.add('hidden');
   promoEl('promoNotice').textContent='';
-  promoEl('promoRun').disabled=promoEl('promoCheck').disabled=false;
+  promoEl('promoRun').disabled=promoEl('promoCheck').disabled=promoEl('promoDoctor').disabled=false;
+}
+function showProjectDoctor(report) {
+  const panel=promoEl('promoReport');
+  const p=report.project || {};
+  const s=report.summary || {};
+  const statusCls={pass:'st-ok',warning:'st-warn',blocked:'st-err',unsupported:'muted',unknown:'muted'};
+  const effortText={low:'低',medium:'中',high:'高'};
+  const actionable=(report.findings || []).filter(f=>f.severity==='error' || f.severity==='warning');
+  const recommended=(report.platforms || []).filter(pl=>pl.status==='pass').map(pl=>pl.id);
+  panel.classList.remove('hidden');
+  panel.innerHTML=`<div class="row"><h2>代码适配体检 · ${esc(p.detectedKind || 'unknown')} · ${esc(p.totalSizeMiB ?? 0)} MiB · ${esc(p.fileCount ?? 0)} 个文件</h2>
+    <button id="useDoctorPass" class="btn sm" ${recommended.length?'':'disabled'}>勾选已通过平台并前往发布</button></div>
+    <p class="muted small">发布目录：${esc(p.webRoot === '.' ? './' : `${p.webRoot}/`)} · 入口：${esc(p.entryFile || '未识别')} · 纯本地只读静态分析，不修改原工程</p>
+    <div class="row-start">
+      <span class="pill st-ok">通过 ${esc(s.pass ?? 0)}</span>
+      <span class="pill st-warn">告警 ${esc(s.warning ?? 0)}</span>
+      <span class="pill st-err">受阻 ${esc(s.blocked ?? 0)}</span>
+      <span class="pill muted">不支持 ${esc(s.unsupported ?? 0)}</span>
+    </div>
+    ${(report.priorities || []).length?`<h3 style="margin-top:14px">建议优先处理</h3>
+      <div class="promo-rows">${report.priorities.slice(0,6).map((item,idx)=>`<div class="job-record">
+        <div class="row"><strong>${idx+1}. ${esc(item.title)}</strong><span class="small muted">影响 ${esc(item.affectedPlatforms.length)} 个平台 · 成本${esc(effortText[item.effort] || item.effort)}${item.autoFixable?' · 可自动修复':''}</span></div>
+      </div>`).join('')}</div>`:''}
+    <h3 style="margin-top:14px">各平台静态适配评估</h3>
+    <div class="promo-rows">${(report.platforms || []).map(pl=>`<div class="job-record">
+      <div class="row"><strong>${esc(pl.name)}</strong><span class="small ${statusCls[pl.status] || ''}">${esc(pl.label || pl.status)}</span></div>
+    </div>`).join('')}</div>
+    ${actionable.length?`<h3 style="margin-top:14px">代码级定位详情（${actionable.length} 项）</h3>
+      <div class="promo-rows">${actionable.map(f=>`<div class="job-record">
+        <div class="row"><strong>[${esc(f.severity.toUpperCase())}] ${esc(f.id)}</strong><span class="small muted">${esc(f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '-')}</span></div>
+        <div class="small">${esc(f.advice || '')}</div>
+        ${f.evidence?`<pre class="mono small" style="white-space:pre-wrap;margin:4px 0">${esc(f.evidence)}</pre>`:''}
+        ${f.suggestedFix?`<div class="small st-ok">建议修改：${esc(f.suggestedFix)}</div>`:''}
+        <div class="muted small">影响平台：${esc((f.platforms || []).map(platformName).join('、'))}</div>
+      </div>`).join('')}</div>`:'<p class="st-ok small" style="margin-top:12px">未发现阻断或告警级静态代码问题。</p>'}`;
+  promoEl('useDoctorPass').onclick=()=>{STATE.selectedPlatforms=new Set(recommended);renderPlatforms();switchTab('publish');};
+}
+async function runProjectDoctor() {
+  const projectName=STATE.activeProject;
+  if (!projectName) {switchTab('templates');return toast('请先选择游戏',true);}
+  const platforms=promoEl('promoSelected').checked?Array.from(STATE.selectedPlatforms):[];
+  const epoch=++promoEpoch;
+  const notice=promoEl('promoNotice');
+  promoEl('promoDoctor').disabled=promoEl('promoCheck').disabled=promoEl('promoRun').disabled=true;
+  notice.textContent='正在执行只读静态代码适配体检…';
+  try {
+    const qs=new URLSearchParams({projectName});
+    if (platforms.length) qs.set('platforms',platforms.join(','));
+    const res=await api('/api/doctor/project?'+qs);
+    if (epoch!==promoEpoch) return;
+    showProjectDoctor(res.report);
+    notice.textContent='已完成代码适配体检（纯只读，未修改原工程）。';
+    promoEl('promoReport').scrollIntoView({behavior:'smooth',block:'start'});
+  } catch(err) { if(epoch===promoEpoch) notice.textContent=err.message; }
+  finally { if(epoch===promoEpoch) promoEl('promoDoctor').disabled=promoEl('promoCheck').disabled=promoEl('promoRun').disabled=false; }
 }
 function showCheck(check) {
   const panel=promoEl('promoReport');
@@ -1552,7 +1608,7 @@ async function runPromo(checkOnly) {
   const ai=image?(text?'both':'image'):text?'copy':'off';
   const epoch=++promoEpoch;
   const notice=promoEl('promoNotice');
-  promoEl('promoCheck').disabled=promoEl('promoRun').disabled=true;
+  promoEl('promoDoctor').disabled=promoEl('promoCheck').disabled=promoEl('promoRun').disabled=true;
   notice.textContent=checkOnly?'正在检查本地工程和平台要求…':'正在准备 '+parts.map(p=>({check:'平台体检',copy:'发布文案',art:'配图',video:'录屏'})[p]).join('、')+'，请稍候…';
   try {
     const report=await api('/api/promo',{method:'POST',body:JSON.stringify({projectName,platforms,parts,languages:languages.length?languages:undefined,ai,
@@ -1563,7 +1619,7 @@ async function runPromo(checkOnly) {
     notice.textContent=report.partial?'部分内容未生成，请查看提示。':report.id?'素材已保存到本地。':'已完成本地体检。';
     promoEl(report.id?'promoKit':'promoReport').scrollIntoView({behavior:'smooth',block:'start'});
   } catch(err) { if(epoch===promoEpoch) notice.textContent=err.message; }
-  finally { if(epoch===promoEpoch) promoEl('promoCheck').disabled=promoEl('promoRun').disabled=false; }
+  finally { if(epoch===promoEpoch) promoEl('promoDoctor').disabled=promoEl('promoCheck').disabled=promoEl('promoRun').disabled=false; }
 }
 
 const jobLabels = {running:'进行中',done:'已完成',pending:'待操作',unknown:'待核对',failed:'失败',

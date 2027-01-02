@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { createPublishJobs, xhsPreview } from './publish-jobs.mjs';
 import { VERSION, repairEnvironment } from './publish-health.mjs';
 import { publishDigest, inspectProject, loadProjectConfig } from "./publish.mjs";
+import { diagnoseProject } from "./project-doctor.mjs";
 import { createAdaptApi } from "./adapt/studio-api.mjs";
 import { prepareRelease } from "./adapt/release.mjs";
 import { validateDestinations } from "./adapt/delivery.mjs";
@@ -1515,6 +1516,19 @@ export function createStudioServer({
         if (reqUrl.searchParams.get('environment') === '1') args.push('--environment');
         const resDoc = await runCliAsync(args,credentialsPath);
         return sendJson(res, 200, { ok: resDoc.exitCode === 0, doctor: resDoc.json, stderr: resDoc.stderr });
+      }
+
+      if (req.method === "GET" && pathname === "/api/doctor/project") {
+        const projectName = reqUrl.searchParams.get("projectName");
+        const projDir = resolveProjectByName(absWorkspace, projectName);
+        const registry = readJsonClean(PLATFORMS_PATH);
+        const rawPlatforms = (reqUrl.searchParams.get("platforms") || "")
+          .split(",")
+          .map(s => s.trim())
+          .filter(Boolean);
+        const platforms = rawPlatforms.length ? publishPlatforms(rawPlatforms) : registry.platforms;
+        const report = diagnoseProject({ projectDir: projDir, platforms, registry });
+        return sendJson(res, 200, { ok: true, report });
       }
 
       if (req.method === 'POST' && pathname === '/api/environment/repair') {

@@ -906,7 +906,7 @@ export const PROJECT_DOCTOR_RULES = [
         makeFinding(this, {
           platforms: ["douyin-xiaozhan"],
           file: facts.displayEntryHtml,
-          advice: "未检测到 scenes/feed.js + scenes/detail.js 拆页结构或 dy.deferFeedReady/onLifecycleChange 调用。请先按 douyin-interact-bridge-skill 完成 Feed/详情拆页与双 DPR 自检。"
+          advice: "未检测到 scenes/feed.js + scenes/detail.js 拆页结构或 dy.deferFeedReady/onLifecycleChange 调用。若是支持的 Canvas 2D 工程，可用 `adapt.mjs build --platforms douyin-xiaozhan` 自动拆页迁移并执行官方 CLI 双 DPR 校验；否则请按 douyin-interact-bridge-skill 完成拆页适配。"
         })
       ];
     }
@@ -929,7 +929,7 @@ export const PROJECT_DOCTOR_RULES = [
         makeFinding(this, {
           platforms: ["wechat-minigame"],
           file: facts.displayEntryHtml,
-          advice: "当前为标准 H5 Web 工程（缺少 game.js 与 project.config.json）。微信小游戏无完整浏览器 DOM 环境，打包仅为交接归档，上线前需完成运行时与 wx API 迁移。"
+          advice: "当前为标准 H5 Web 工程（缺少 game.js 与 project.config.json）。微信小游戏无完整浏览器 DOM 环境；若是支持的 Canvas 2D 工程，可用 `adapt.mjs build --platforms wechat-minigame` 生成标准微信小游戏工程并执行本地运行时校验，复杂 DOM/WebGL 工程需手动完成 wx API 运行时迁移。"
         })
       ];
     }

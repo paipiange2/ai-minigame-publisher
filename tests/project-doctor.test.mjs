@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { maskCodeComments } from "../.agents/skills/easygame/scripts/project-doctor.mjs";
+import { createStudioServer } from "../.agents/skills/easygame/scripts/studio.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -400,5 +401,42 @@ test("smoke diagnostics succeed cleanly on repository example projects", () => {
       assert.ok(report.findings.some((f) => f.id === "XHS_ES_MODULE_UNSUPPORTED"), name);
       assert.equal(report.summary.blocked, 1, name);
     }
+  }
+});
+
+test("Studio GET /api/doctor/project runs read-only diagnostics inside workspace and rejects path traversal", async () => {
+  const ws = makeTempDir("amp-studio-doctor-");
+  const proj = path.join(ws, "my-game");
+  fs.mkdirSync(proj, { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, "index.html"),
+    '<!doctype html><html><head><title>Studio Doctor Game</title></head><body><canvas width="360" height="640"></canvas><script src="/broken.js"></script></body></html>',
+    "utf8"
+  );
+  fs.writeFileSync(path.join(proj, "broken.js"), "console.log(1);", "utf8");
+  const before = snapshotTree(proj);
+  const server = createStudioServer({ workspaceDir: ws, adaptV3: true });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/doctor/project?projectName=my-game&platforms=itch-io,douyin-xiaozhan,wechat-minigame`);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.report.mode, "project-doctor");
+    assert.equal(data.report.readOnly, true);
+    assert.equal(data.report.platforms.length, 3);
+    assert.ok(data.report.findings.some((f) => f.id === "RESOURCE_ROOT_ABSOLUTE"));
+    assert.ok(data.report.findings.some((f) => f.id === "DOUYIN_SCENE_SPLIT_MISSING" && f.advice.includes("adapt.mjs build --platforms douyin-xiaozhan")));
+    assert.ok(data.report.findings.some((f) => f.id === "WECHAT_RUNTIME_MIGRATION_REQUIRED" && f.advice.includes("adapt.mjs build --platforms wechat-minigame")));
+    assert.deepEqual(snapshotTree(proj), before);
+
+    const traversal = await fetch(`http://127.0.0.1:${port}/api/doctor/project?projectName=../outside`);
+    assert.equal(traversal.status, 400);
+    const badData = await traversal.json();
+    assert.equal(badData.ok, false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(ws, { recursive: true, force: true });
   }
 });

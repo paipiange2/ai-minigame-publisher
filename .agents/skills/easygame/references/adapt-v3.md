@@ -320,6 +320,12 @@ node "$scripts/adapt.mjs" build $game --platforms youtube-playables --ai migrate
 - **验证与发布边界**：`build` 与 `verify` 均对同一份封存 `game.zip` 执行静态审计与无网严格 CSP Chromium 回放（响应头强制 `script-src 'self'`、拦截全部外网与 WebSocket、监听 `securitypolicyviolation` 并以 `XHS_CSP_VIOLATION` 阻断违规）。本地回放通过记为 `environment: "xhs-offline-csp"`、`outcome: "candidate"`、`deviceValidation: "not_verified"`；预览可复用冻结 ZIP 直推 `redapp preview`，正式提审仍须扫码真机确认（`--xhs-preview-confirmed`）。
 - **复现命令**：`node scripts/check-xiaohongshu.mjs --verify` 与 `node --test tests/adapt-xiaohongshu.test.mjs`。
 
+## TapTap Maker 与 Google Playground 独立适配（`taptap-maker` / `google-playground`）
+
+- **`taptap-maker`**：按需 opt-in 独立目标，使用 `archiveRoot: "."` 与独立校验摘要，绝不继承 `taptap-play`（`archiveRoot: "game"`）的打包产物或验证结论；本地通过后记为 `candidate`（`independentFromPlay: true`），需使用 `taptap-cli upload-mini-app-package` 独立上传与提审。
+- **`google-playground`**：按需 opt-in 独立目标，在无网沙箱 `<iframe>` 容器（`environment: "google-playground-iframe"`）中执行完整交互与双视口回放；本地通过后记为 `candidate`，待上传 Google Playground / AI Studio 或 Cloud Run 验证。
+- **安全 ZIP 工程导入**：支持 `node publish.mjs import <game.zip> [--workspace <dir>] [--name <folder>] [--overwrite]` 与 Studio 第 1 步「📦 导入 ZIP」，自动拦截 ZIP Slip、符号链接与体积炸弹并剥离多余外层目录。
+
 ## 核对冻结版本
 
 ```powershell

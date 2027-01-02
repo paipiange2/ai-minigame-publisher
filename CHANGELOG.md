@@ -10,6 +10,14 @@
 
 ---
 
+## v3.5.0 · 小红书严格 CSP 迁移、安全 ZIP 导入与 11 端 V3 适配
+
+- **安全 ZIP 工程导入（CLI + Studio）**：新增 `publish.mjs import <game.zip>` 与 Studio 第 1 步「📦 导入 ZIP」按钮（`POST /api/projects/import-zip`），解压前预扫 Central Directory 拦截 ZIP Slip、符号链接、超限文件数与体积炸弹（50 MiB 归档 / 100 MiB 解压 / 5,000 文件上限），自动剥离多余嵌套壳目录，导入后立即执行工程识别与只读代码适配体检。
+- **小红书小工具无网严格 CSP 迁移（`xiaohongshu-widget`）**：支持静态多文件相对 ESM 自动打包为经典 IIFE 脚本、内联 `<script>` 与 HTML 行内事件（`onclick=` 等）自动外置、构建元数据清理与根绝对路径修复，并在无网严格 `script-src 'self'` CSP 响应头下通过真实 Chromium 交互回放与冻结复验（`examples/slime-swell-zh` 直接由 `blocked` 翻绿为 `pass`）。
+- **TapTap Maker 与 Google Playground 独立 V3 适配（§7.4）**：`taptap-maker` 独立构建与复验（`archiveRoot: "."`，不继承 `taptap-play` 产物与结论）；`google-playground` 接入无网沙箱 `<iframe>` 离线容器回放与冻结复验；V3 目标扩展至 11 个（默认六端 H5 列表保持不变）。
+- **平台专项深度诊断、AI 修复清单与 Studio 第 2 步实时代码体检面板**：合入 PR #13（感谢 @lai-bluejay），新增抖音/小红书/YouTube 深度专项规则、可裁剪资源去重估算、`doctor --project --prompt` AI 修复清单导出及 Studio 第 2 步实时代码体检卡片，并加固配置媒体路径目录边界校验。
+- **CI 稳定性加固**：为 `validate.mjs` 瞬时无头 Chromium 截图协议错误增加有限重试，并为浏览器测试配置 `--test-concurrency=2` 与无浏览器环境守卫。
+
 ## v3.4.0 · 抖音/微信小游戏 Canvas 2D 专用迁移与只读代码体检
 
 - **微信小游戏 Canvas 2D 专用迁移（`wechat-minigame`）**：按需启用（保留默认六端 H5 矩阵不变），支持标准微信小游戏直通、`examples/demo-h5` 规则直迁与多文件 `createGame(host)` 模块迁移（自动转换 ESM → CommonJS 并保留本地资源）；生成 `game.js`、`game.json`、`project.config.json`、`wx-host.js` 与 `shared/game-core.js`，将 DOM HUD 与重开按钮迁入 Canvas 绘制和命中测试；内置残留浏览器 DOM/Web API 扫描、4 MiB 主包 / 20 MiB 总包与 `subpackages` 分包门禁、隔离 Node VM `wx` 运行时模拟（验证首屏、点击、拖拽、倒计时结算、前后台 `onHide`/`onShow`、画布重开与跨重启 `wx.setStorageSync` 存档）及可选微信开发者工具 CLI 校验；DevTools 与真机结论诚实分列展示。

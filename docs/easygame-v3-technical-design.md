@@ -1,11 +1,11 @@
 # EasyGame — 一份游戏源码，AI 自动改写，多平台运行，一键发布。
 
 **技术实现方案 · RFC 01 · V3.0–V4.0**  
-适用对象：Studio、CLI、游戏运行时、平台适配器与测试开发者。状态：部分实现（截至 2027-01，最新发布 v3.4.0）。本文以当前工作区代码为基线；已实现范围以代码、测试与[进度记录](easygame-v3-progress.md)为准，未实现部分仍为设计目标。
+适用对象：Studio、CLI、游戏运行时、平台适配器与测试开发者。状态：部分实现（截至 2027-01，最新发布 v3.5.0）。本文以当前工作区代码为基线；已实现范围以代码、测试与[进度记录](easygame-v3-progress.md)为准，未实现部分仍为设计目标。
 
 > **实现状态（2027-01）**
-> - 已落地：V3.0 首个可演示链路与六端本地适配（`itch-io`、`taptap-play`、`bilibili-toy`、`youtube-playables`、`crazygames`、`telegram-miniapp`），V3.1 局部修复、回放校验与存档迁移/恢复/多槽校验/单档导入，§7.3 抖音小站 `douyin-xiaozhan` 与微信小游戏 `wechat-minigame` Canvas 2D 专用迁移，§7.4 小红书小工具 `xiaohongshu-widget` 静态 ESM→IIFE 打包与无网严格 CSP 离线容器回放，只读代码适配体检（`doctor --project` 与 Studio 面板），以及发布版本 v3.2.0 的发布任务中心、v3.3.0 的素材与体检。
-> - 尚未实现：各平台官方环境与真机验证（包括抖音、微信与小红书真机体验、未安装微信开发者工具环境下的真机/DevTools 验证、YouTube、CrazyGames、Telegram 的官方套件/宿主，以及百款矩阵中 300 个待官方验证组合）；§7.4 其余八个目标的 V3 适配；§14.2 里程碑中 V4.0 的规划目标；§14.4 的百款规模量化验收。注意发布版本号 v3.2.0 / v3.3.0 / v3.4.0 与 §14.2 的里程碑编号不是同一批次。
+> - 已落地：V3.0 首个可演示链路与六端本地适配（`itch-io`、`taptap-play`、`bilibili-toy`、`youtube-playables`、`crazygames`、`telegram-miniapp`），V3.1 局部修复、回放校验与存档迁移/恢复/多槽校验/单档导入，§7.3 抖音小站 `douyin-xiaozhan` 与微信小游戏 `wechat-minigame` Canvas 2D 专用迁移，§7.4 小红书小工具 `xiaohongshu-widget`（静态 ESM→IIFE 打包与无网严格 CSP 容器回放）、`taptap-maker` 独立适配与 `google-playground` 沙箱 `<iframe>` 离线容器回放（合计 11 个 V3 目标），§1 安全 ZIP 工程导入（CLI `publish.mjs import` + Studio 上传），只读代码适配体检（`doctor --project` 与 Studio 面板），以及发布版本 v3.2.0 的发布任务中心、v3.3.0 的素材与体检。
+> - 尚未实现：各平台官方环境与真机验证（包括抖音、微信、小红书、TapTap Maker、Google Playground 真机/官方后台体验、YouTube/CrazyGames/Telegram 官方套件与宿主，以及百款矩阵中 300 个待官方验证组合）；§7.4 其余六个专有/云工作台目标（`douyin-interest-card`、`tencent-youdianling`、`netease-xingxia`、`unity-spark`、`roblox-build`、`meta-horizon`）仍沿用专用工具或交接路径；Git 导入与 §14.2 V4.0（多引擎/语义迁移）及 §14.4 百款规模量化验收。注意发布版本号 v3.2.0–v3.5.0 与 §14.2 里程碑编号不是同一批次。
 
 > **核心决策：只维护一份玩法源码。** 每次构建冻结一份输入，各平台在独立副本上改写。能直接运行的 H5 保留原实现；确需跨运行环境时才提取公共接口。AI 只修复有证据的差异。预览、下载和上传都引用同一批经过验证的产物。
 

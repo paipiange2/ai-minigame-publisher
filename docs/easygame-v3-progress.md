@@ -2,6 +2,16 @@
 
 依据 [技术方案 §14](easygame-v3-technical-design.md)。工作目录为仓库根目录，构建前设置 `EASYGAME_ADAPT_HOME` 到仓库 `runs/adapt` 的绝对路径，避免系统盘空间不足。不要把构建缓存放在游戏目录内。
 
+## 2027-01-02 · v3.5.0 安全 ZIP 工程导入与 TapTap Maker / Google Playground 独立 V3 适配
+
+- **安全 ZIP 工程导入（§1）**：新增零依赖 [import-project.mjs](../.agents/skills/easygame/scripts/import-project.mjs)，接入 CLI `publish.mjs import <game.zip> [--workspace <dir>] [--name <folder>] [--overwrite] [--json]` 与 Studio 第 1 步「📦 导入 ZIP」入口（`POST /api/projects/import-zip`，仅对该路由放行非简单类型的 `application/zip` 二进制流并兼容 JSON `zipBase64`，保持全局 CSRF 守卫不变）。解压前预扫 Central Directory 拦截 ZIP Slip、Unix 符号链接、文件数超限（5,000）与体积炸弹（50 MiB 归档 / 100 MiB 解压），自动剥离最多 3 层外层壳目录，拒绝未授权覆盖同名工程，导入后立即执行 `inspectProject` 与只读 `diagnoseProject`。
+- **§7.4 独立目标扩展（V3 扩展至 11 端，默认六端不变）**：
+  - `taptap-maker`：注册为独立 opt-in 目标（`archiveRoot: "."`、`environment: "taptap-maker-browser"`、`independentFromPlay: true`），与 `taptap-play`（`archiveRoot: "game"`）产出独立 ZIP 与校验摘要，绝不继承 Play 端结论；交付目标记录 `upload_mini_app_preview` / `submit_mini_app`。
+  - `google-playground`：注册为独立 opt-in 目标，在 [validate.mjs](../.agents/skills/easygame/scripts/adapt/validate.mjs) 无网沙箱 `<iframe>`（`embedded: true`、`sandboxedIframe: true`、`environment: "google-playground-iframe"`）中执行完整交互、双视口与冻结复验。
+- **PR #13 合入与安全加固**：已逐行审计并 squash 合入 PR #13（`4bf66cb`，`@lai-bluejay`，补齐平台专项深度诊断、`--prompt` AI 修复清单与 Studio 第 2 步实时代码体检面板），并顺手在 [project-doctor.mjs](../.agents/skills/easygame/scripts/project-doctor.mjs) 新增 `resolveInsideProject` 目录边界校验，防止恶意 `publish.config.json` 配置的 `cover`/`icon` 越界探测宿主机文件。
+- **版本同步与双系统验收**：版本号统一升级至 `v3.5.0`（[SKILL.md](../.agents/skills/easygame/SKILL.md)、[publish-health.mjs](../.agents/skills/easygame/scripts/publish-health.mjs)、[CHANGELOG.md](../CHANGELOG.md)、[README.md](../README.md)、[README.en.md](../README.en.md)、[docs/index.html](../docs/index.html)）。新增 [tests/import-project.test.mjs](../tests/import-project.test.mjs)（4/4）与 [tests/adapt-phase2.test.mjs](../tests/adapt-phase2.test.mjs)（4/4，带无浏览器守卫）并接入 CI。合入 PR #13 后的 Windows（Node v24.22.2）与 Ubuntu 24.04 WSL（`nobody`，Node v22.14.0）双系统全量回归各 **277/277**（0 失败、0 跳过），双系统 `check-install.mjs`（校验 `v3.5.0`）全部退出码 0。
+- **边界说明**：`taptap-maker` 与 `google-playground` 的真实官方后台上传/审核与真机体验未执行，均诚实记为 `outcome: "candidate"` 与 `deviceValidation: "not_verified"`；原百款矩阵中 300 个待官方验证候选项不变。
+
 ## 2027-01-02 · 小红书小工具严格 CSP 离线容器迁移与 Linux CI 截图重试加固
 
 - **Linux CI 截图抖动加固**：针对远端 `adapt-browser (ubuntu-latest)` 在 `BLANK_SCREEN` 中偶发的 `Protocol error (Page.captureScreenshot): Unable to capture screenshot`，在 [validate.mjs](../.agents/skills/easygame/scripts/adapt/validate.mjs) 的 `captureFrame` 现有 5 秒截止循环内增加对瞬时截图协议错误的有限重试（不掩盖任何页面错误），并在 [.github/workflows/ci.yml](../.github/workflows/ci.yml) 为浏览器测试命令加上 `--test-concurrency=2`。

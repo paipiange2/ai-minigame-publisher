@@ -168,7 +168,8 @@ export function createAdaptApi({ project, previewOrigin, readRequestBody, sendJs
         const data = release(relRoute[1]);
         const origin = await previewOrigin();
         const targets = data.targets.map(t => ({
-          ...t, previewUrl: `${origin}/releases/${data.releaseId}/${t.platformId}/index.html`,
+          ...t,
+          previewUrl: t.platformId === "douyin-xiaozhan" ? null : `${origin}/releases/${data.releaseId}/${t.platformId}/index.html`,
           downloadUrl: `/api/adapt/releases/${data.releaseId}/targets/${t.platformId}/download`
         }));
         return send(200, { ...data, targets });

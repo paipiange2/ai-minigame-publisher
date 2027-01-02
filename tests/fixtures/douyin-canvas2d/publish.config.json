@@ -1,0 +1,14 @@
+{
+  "title": "拾光星海",
+  "platforms": {
+    "douyin-xiaozhan": {
+      "orientation": "portrait",
+      "detailButtonText": "开启完整星海"
+    }
+  },
+  "adapt": {
+    "douyin": {
+      "gameModule": "src/game.js"
+    }
+  }
+}

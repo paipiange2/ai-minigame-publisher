@@ -2431,7 +2431,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
   if (platform.id === "wechat-minigame" && inspection.totalSizeMB > 4) {
     warnings.push(`当前未压缩体积 ${inspection.totalSizeMB} MB，超过微信小游戏 4 MB 主包上限，建议启用分包加载或远程资源托管。`);
   }
-  if (platform.id === "douyin-xiaozhan" && inspection.detectedKind === "h5-web" && !inspection.signals.hasFeedDetailSplit) {
+  if (!preparedArtifact && platform.id === "douyin-xiaozhan" && inspection.detectedKind === "h5-web" && !inspection.signals.hasFeedDetailSplit) {
     warnings.push("未检测到 Feed/详情拆页（scenes/feed.js 与 scenes/detail.js），正式上传抖音小站前请按抖音小站容器规范完成适配与双 DPR 自检。");
   }
 
@@ -3596,8 +3596,9 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
   // 3) Douyin Xiaozhan
   if (platform.id === "douyin-xiaozhan") {
     const steps = [];
-    const checkRes = runCommandSafe(binPath, ["check", inspection.projectDir, "--json"]);
-    steps.push({ step: "check", ...checkRes });
+    const targetInput = preparedArtifact ? preparedArtifact.zipPath : inspection.projectDir;
+    const checkRes = runCommandSafe(binPath, ["check", targetInput, "--json"]);
+    steps.push({ step: "douyin-check", ...checkRes });
     if (checkRes.exitCode === 4) {
       return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "needs_auth", steps, nextAction: "执行 `douyin-interact-bridge-cli login --json` 完成抖音授权。" };
     }
@@ -3605,16 +3606,18 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", steps, warnings };
     }
 
-    const packCmd = platCfg.pcMode ? "pack-pc" : "pack";
-    const packRes = runCommandSafe(binPath, [packCmd, inspection.projectDir, "--json"]);
-    steps.push({ step: packCmd, ...packRes });
-    if (packRes.exitCode !== 0) {
-      return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", steps, warnings };
+    if (!preparedArtifact) {
+      const packCmd = platCfg.pcMode ? "pack-pc" : "pack";
+      const packRes = runCommandSafe(binPath, [packCmd, inspection.projectDir, "--json"]);
+      steps.push({ step: packCmd, ...packRes });
+      if (packRes.exitCode !== 0) {
+        return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "failed", steps, warnings };
+      }
     }
 
     const stateFile = path.join(inspection.projectDir, ".douyin-interact-bridge-cli", "state.json");
-    const hasExistingState = fs.existsSync(stateFile);
-    const uploadArgs = [platCfg.pcMode ? "upload-pc" : "upload", inspection.projectDir, "--json"];
+    const hasExistingState = !preparedArtifact && fs.existsSync(stateFile);
+    const uploadArgs = [platCfg.pcMode ? "upload-pc" : "upload", targetInput, "--json"];
     if (platCfg.taskId) {
       uploadArgs.push("--task", String(platCfg.taskId));
     } else if (!hasExistingState) {
@@ -3629,7 +3632,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
 
     await checkInput?.();
     const uploadRes = runCommandSafe(binPath, uploadArgs, { timeoutMs: 300000 });
-    steps.push({ step: "upload", ...uploadRes });
+    steps.push({ step: "douyin-upload", ...uploadRes });
     if (uploadRes.exitCode === 4) {
       return { platformId: platform.id, name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl, status: "needs_auth", steps, nextAction: "执行 `douyin-interact-bridge-cli login --json` 完成抖音授权。" };
     }
@@ -3639,17 +3642,18 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
 
     if (confirmSubmit && !platCfg.pcMode) {
       await checkInput?.();
-      const pubRes = runCommandSafe(binPath, ["publish", inspection.projectDir, "--json"]);
-      steps.push({ step: "publish", ...pubRes });
+      const pubRes = runCommandSafe(binPath, ["publish", targetInput, "--json"]);
+      steps.push({ step: "douyin-publish", ...pubRes });
+      const opened = pubRes.exitCode === 0 || pubRes.exitCode === 7;
       return {
         platformId: platform.id,
         name: platform.name,
         tier: platform.tier,
         portalUrl: platform.portalUrl,
-        status: (pubRes.exitCode === 0 || pubRes.exitCode === 7) ? "submitted" : "failed",
+        status: opened ? "awaiting_user" : "failed",
         steps,
         warnings,
-        nextAction: "抖音小站发布页已打开，请在浏览器确认投稿。"
+        nextAction: opened ? "抖音小站发布页已打开，请在浏览器确认投稿；打开网页不代表已投稿。" : "打开抖音小站发布页失败，请核对草稿任务状态。"
       };
     }
 
@@ -3661,7 +3665,7 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
       status: "uploaded",
       steps,
       warnings,
-      nextAction: "草稿已上传。确认无误后加 --confirm-submit 打开投稿页完成发布。"
+      nextAction: "草稿已上传。真机验证无误后加 --confirm-submit 打开网页确认投稿。"
     };
   }
 
@@ -4527,7 +4531,8 @@ async function main() {
         const prepared = release.prepared.find(t => t.platformId === platform.id);
         const base = { name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl,
           releaseId: release.releaseId, ...prepared };
-        if (!execute || platform.tier !== "A" || prepared.outcome !== "verified") {
+        const douyinDraft = platform.id === "douyin-xiaozhan" && !confirmSubmit && prepared.official === "cli_simulator_passed";
+        if (!execute || platform.tier !== "A" || (prepared.outcome !== "verified" && !douyinDraft)) {
           results.push({ ...base, status: command === "plan" ? "ready" : "packaged" });
           continue;
         }

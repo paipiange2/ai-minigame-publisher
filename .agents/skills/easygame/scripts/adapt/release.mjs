@@ -6,6 +6,7 @@ import { ids as supported, plan } from "./plan.mjs";
 import { digest, fail, inside, inventory, read, record, store, write } from "./snapshot.mjs";
 import { checkAssets, openBrowser, replay, unpackCandidate } from "./validate.mjs";
 import { issueScope, destinationFor } from "./delivery.mjs";
+import { checkDouyinPackageStructure, findDouyinCli, unpackDouyinZip, verifyDouyinZip } from "./douyin.mjs";
 export { confirmRelease, claimSubmission } from "./delivery.mjs";
 
 function check(condition, reason) {
@@ -32,18 +33,24 @@ function prepareTarget(dir, target, sourceTreeSha256, unpackDir) {
   check(target.kind === (platformId === "bilibili-toy" ? "directory" : "zip") &&
     target.archiveRoot === archiveRoot && target.path === `${platformId}/game.zip` &&
     digest(read(manifestPath)) === digest({ ...target, sourceTreeSha256 }), `${platformId} 清单不匹配`);
+  const expectedOfficial = platformId === "douyin-xiaozhan" ? "cli_simulator_passed" : (target.official ? "not_run" : "not_applicable");
   check(target.phase === "finished" && digest(checks) === checksDigest &&
     checks.assets === "passed" && checks.zip === "passed" && ["passed", "not_run"].includes(checks.browser?.status) &&
-    checks.official === (target.official ? "not_run" : "not_applicable") &&
+    checks.official === expectedOfficial &&
     (outcome === "candidate" || (outcome === "verified" && checks.browser.status === "passed" && !target.official)),
     `${platformId} 验证结果不匹配`);
   check(fs.statSync(zipPath).size === target.zipBytes && digest(fs.readFileSync(zipPath)) === archiveSha256,
     `${platformId} ZIP 摘要不匹配`);
   const tree = inventory(payloadDir);
   check(tree.sha === payloadTreeSha256, `${platformId} payload 摘要不匹配`);
-  unpackCandidate(zipPath, unpackDir, payloadTreeSha256, archiveRoot === "." ? "" : `${archiveRoot}/`);
-  const root = target.kind === "directory" ? payloadDir : unpackDir;
-  check(digest(checkAssets(root)) === digest(checks.external), `${platformId} 资源检查结果不匹配`);
+  if (platformId === "douyin-xiaozhan") {
+    unpackDouyinZip(zipPath, unpackDir, payloadTreeSha256);
+    checkDouyinPackageStructure(unpackDir);
+  } else {
+    unpackCandidate(zipPath, unpackDir, payloadTreeSha256, archiveRoot === "." ? "" : `${archiveRoot}/`);
+    const root = target.kind === "directory" ? payloadDir : unpackDir;
+    check(digest(checkAssets(root)) === digest(checks.external), `${platformId} 资源检查结果不匹配`);
+  }
   return {
     platformId, outcome, checksDigest, archiveSha256, payloadTreeSha256,
     adapterVersion: target.adapterVersion, official: checks.official,
@@ -178,19 +185,34 @@ export async function verifyRelease(releaseId, platforms) {
       try {
         const unpackDir = path.join(tmp, platformId);
         const prepared = prepareTarget(dir, target, release.sourceTreeSha256, unpackDir);
-        const root = kind === "directory" ? prepared.artifact.payloadDir : unpackDir;
-        if (browser === undefined) browser = await openBrowser();
-        const result = await replay(browser, root, settings.config, evidence, platformId);
-        compareBaseline(job.baseline, result);
-        check(inventory(root).sha === payloadTreeSha256 &&
-          digest(fs.readFileSync(prepared.artifact.zipPath)) === archiveSha256, "复验期间产物发生变化");
-        if (result.environment === "browser" && ["youtube-playables", "telegram-miniapp"].includes(platformId))
-          result.environment = "mock-sdk";
-        row.checks = { assets: "passed", zip: "passed", external: target.checks.external,
-          browser: result, official: target.official ? "not_run" : "not_applicable" };
-        row.checksDigest = digest(row.checks);
-        row.outcome = result.status === "passed" && !target.official ? "verified" : "candidate";
-        row.reason = [result.reason, target.official].filter(Boolean).join("；");
+        if (platformId === "douyin-xiaozhan") {
+          const result = verifyDouyinZip({
+            zipPath: prepared.artifact.zipPath,
+            evidenceDir: evidence,
+            actions: release.verification?.douyinActions ?? null,
+            cli: findDouyinCli()
+          });
+          check(digest(fs.readFileSync(prepared.artifact.zipPath)) === archiveSha256, "复验期间产物发生变化");
+          row.checks = { assets: "passed", zip: "passed", external: target.checks.external,
+            browser: result, official: "cli_simulator_passed" };
+          row.checksDigest = digest(row.checks);
+          row.outcome = "candidate";
+          row.reason = [result.reason, target.official].filter(Boolean).join("；");
+        } else {
+          const root = kind === "directory" ? prepared.artifact.payloadDir : unpackDir;
+          if (browser === undefined) browser = await openBrowser();
+          const result = await replay(browser, root, settings.config, evidence, platformId);
+          compareBaseline(job.baseline, result);
+          check(inventory(root).sha === payloadTreeSha256 &&
+            digest(fs.readFileSync(prepared.artifact.zipPath)) === archiveSha256, "复验期间产物发生变化");
+          if (result.environment === "browser" && ["youtube-playables", "telegram-miniapp"].includes(platformId))
+            result.environment = "mock-sdk";
+          row.checks = { assets: "passed", zip: "passed", external: target.checks.external,
+            browser: result, official: target.official ? "not_run" : "not_applicable" };
+          row.checksDigest = digest(row.checks);
+          row.outcome = result.status === "passed" && !target.official ? "verified" : "candidate";
+          row.reason = [result.reason, target.official].filter(Boolean).join("；");
+        }
       } catch (err) {
         Object.assign(row, { outcome: "failed", code: err.code || "VERIFY_ERROR", reason: err.message });
       }

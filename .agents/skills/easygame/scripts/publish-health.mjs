@@ -12,7 +12,7 @@ export function resultBucket(r) {
   if (r.previewConfirmationRequired) return 'awaitingPreview';
   if (['AUDIT_FAILED','BIND_REQUIRED','BIND_CONFLICT','BIND_UNCONFIRMED','REVIEW_REQUIRED','RELEASE_STALE'].includes(r.code)) return 'blocked';
   const buckets = { submitted:'submitted', live:'live', uploaded:'uploaded', packaged:'packaged',
-    manual_handoff:'manualHandoff', ready:'ready', pack_ready:'packReady', handoff_ready:'handoffReady',
+    manual_handoff:'manualHandoff', awaiting_user:'manualHandoff', ready:'ready', pack_ready:'packReady', handoff_ready:'handoffReady',
     failed:'failed', rejected:'failed' };
   return Object.hasOwn(buckets, r.status) ? buckets[r.status] : 'blocked';
 }

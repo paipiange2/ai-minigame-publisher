@@ -76,6 +76,10 @@ export function destinationFor(platformId, cfg, preview) {
     mode: cfg.mode ?? "unconfigured", category: cfg.category || "GAME",
     visibility: cfg.visibility, theme: cfg.theme, poster: cfg.poster, icon: cfg.icon,
     watermark: cfg.watermark === true, activity: cfg.activity };
+  if (platformId === "douyin-xiaozhan") return { ...destination,
+    action: preview ? "upload_draft" : "open_publish_page",
+    taskId: cfg.taskId == null ? undefined : String(cfg.taskId),
+    pcMode: cfg.pcMode === true, firstScreen: cfg.firstScreen };
   return { ...destination, action: "handoff" };
 }
 
@@ -92,14 +96,16 @@ export function remoteReceipt(command, step) {
   const text = `${stdout}\n${stderr}`;
   let status = "unknown";
   if (exitCode < 0 || error || /timed?\s*out|超时|ECONNRESET/i.test(text)) status = "unknown";
-  else if (state === "needs_auth" || (exitCode && /未登录|unauthorized|not logged in/i.test(text))) status = "needs_auth";
+  else if (state === "needs_auth" || (step?.startsWith("douyin-") && exitCode === 4) || (exitCode && /未登录|unauthorized|not logged in/i.test(text))) status = "needs_auth";
+  else if (step === "douyin-publish" && (exitCode === 7 || (exitCode === 0 && (data?.url || json?.url)))) status = "awaiting_user";
   else if (state === "rejected") status = "rejected";
   else if (state === "failed" || json?.success === false || json?.ok === false) status = "failed";
   else if (exitCode === 0) {
     if (["reviewing","auditing"].includes(state)) status="submitted";
     else if (["published","online"].includes(state)) status="live";
-    else if (["live", "submitted", "uploaded"].includes(state)) status = state;
+    else if (["live", "submitted", "uploaded", "awaiting_user"].includes(state)) status = state;
     else if (state === "draft" || data?.preview_url) status = "uploaded";
+    else if (step === "douyin-upload" && (data?.task_id || json?.task_id || data?.version || json?.version)) status = "uploaded";
     else if (step === "upload-h5-package" && /^\d+$/.test(String(data?.h5VersionId))) status = "uploaded";
     else if (step === "audit:submit" && data?.audit_id) status = "submitted";
     else if (step === "push" && /Build \d+ (?:is now processing|uploaded)/i.test(stdout)) status = "uploaded";
@@ -114,9 +120,11 @@ export function deliveryResult(result) {
   const { status } = remote.at(-1);
   // The upload is durable even if the second command fails. Re-running the
   // batch would upload twice, and audit:submit has no immutable package selector.
-  if (remote.length === 2 && remote[0].status === "uploaded" && ["failed", "rejected", "needs_auth"].includes(status)) {
-    return { status: "uploaded", code: "AUDIT_FAILED", remote, warnings: result.warnings,
-      nextAction: "包体已上传，提审失败。请在 TapTap 后台核对包体后单独提审。" };
+  if (remote.length >= 2 && remote.at(-2).status === "uploaded" && ["failed", "rejected", "needs_auth"].includes(status)) {
+    const isDouyin = result.platformId === "douyin-xiaozhan";
+    return { status: "uploaded", code: isDouyin ? "PUBLISH_PAGE_FAILED" : "AUDIT_FAILED", remote, warnings: result.warnings,
+      nextAction: isDouyin ? "草稿包已上传，打开抖音小站发布页失败。请直接查看草稿任务后在网页投稿。"
+        : "包体已上传，提审失败。请在 TapTap 后台核对包体后单独提审。" };
   }
   return { status, remote, warnings: result.warnings,
     nextAction: status === "unknown" ? "远端结果不明，请先核对平台回执，勿重复提交。" : result.nextAction };

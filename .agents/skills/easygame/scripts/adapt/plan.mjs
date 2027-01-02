@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { digest, fail, source, read } from "./snapshot.mjs";
 import { buildCanvasTarget, readCanvasRules } from "../canvas-targets.mjs";
 import { crazyPlan, crazySdk, crazyBridge } from "./crazygames.mjs";
+import { DOUYIN_ADAPTER_VERSION, douyinPlan } from "./douyin.mjs";
 
 const youtube = "https://www.youtube.com/game_api/v1";
 const telegram = "https://telegram.org/js/telegram-web-app.js";
@@ -15,15 +16,31 @@ const adapters = {
   "bilibili-toy": { css: "html{overscroll-behavior:none}body>canvas:only-of-type{max-width:100%;max-height:100dvh}", guide: "在 B 站预览页核对封面、可见性和操作，再提交审核。" },
   "youtube-playables": { sdk: youtube, official: "需运行 Playables SDK Test Suite", guide: "https://developers.google.com/youtube/gaming/playables/test_suite" },
   "crazygames": { css: "html{overscroll-behavior:contain}canvas{touch-action:none}", official: "待开发者后台 Basic Launch 测试", guide: "基础模式，不启用广告与云存档。上传 ZIP 后在开发者后台测试。" },
-  "telegram-miniapp": { sdk: telegram, css: safeArea, official: "待配置 HTTPS 站点并在 Telegram 中验证", guide: "将解压后的静态目录部署到 HTTPS 站点，通过 BotFather 绑定入口。" }
+  "telegram-miniapp": { sdk: telegram, css: safeArea, official: "待配置 HTTPS 站点并在 Telegram 中验证", guide: "将解压后的静态目录部署到 HTTPS 站点，通过 BotFather 绑定入口。" },
+  "douyin-xiaozhan": { dedicated: "douyin-canvas2d", guide: "使用 douyin-interact-bridge-cli 完成校验、双 DPR 模拟器自检与草稿上传，真机验证后在网页确认投稿。" }
 };
+export const defaultIds = Object.keys(adapters).filter(id => !adapters[id].dedicated);
 export const ids = Object.keys(adapters);
 const registry = read(new URL("../../resources/platforms.json", import.meta.url)).platforms;
-export function plan(project, platforms = ids) {
+export function plan(project, platforms = defaultIds) {
   if (!Array.isArray(platforms) || !platforms.length || platforms.some(p => !ids.includes(p))) fail("BAD_PLATFORM", "请选择有效的 V3 目标平台");
   const src = source(project);
   const targets = [...new Set(platforms)].map(platformId => {
     const a = adapters[platformId], spec = registry.find(p => p.id === platformId);
+    if (platformId === "douyin-xiaozhan") {
+      return {
+        platformId, name: spec.name, portalUrl: spec.portalUrl, guide: a.guide,
+        strategy: "rules", adapterVersion: DOUYIN_ADAPTER_VERSION,
+        ...douyinPlan(src)
+      };
+    }
+    if (src.profile.kind === "douyin-xiaozhan-standard") {
+      return {
+        platformId, name: spec.name, portalUrl: spec.portalUrl, guide: a.guide,
+        strategy: "rules", adapterVersion: "3.0.0", readiness: "blocked",
+        steps: ["copy-web-root"], official: a.official, blockers: ["H5_ENTRY_REQUIRED"]
+      };
+    }
     const missing = a.sdk === youtube && !src.profile.ready;
     return { platformId, name: spec.name, portalUrl: spec.portalUrl, guide: a.guide,
       strategy: "rules", adapterVersion: "3.0.0", readiness: missing ? "needs_input" : "ready",

@@ -8,6 +8,7 @@ import { snapshot, record, read, write, inventory, digest, fail, move } from "./
 import { checkAssets, unpackCandidate, openBrowser, replay } from "./validate.mjs";
 import { attemptTarget } from "./repair.mjs";
 import { engineHint, policy, sourceScope } from "./model.mjs";
+import { buildAndValidateDouyin, checkDouyinPackageStructure, findDouyinCli, unpackDouyinZip, verifyDouyinZip } from "./douyin.mjs";
 
 function checkBaseline(baseline, current) {
   if (baseline.status !== "passed") return;
@@ -62,11 +63,19 @@ export async function runJob(id,settings={}) {
     const input = snapshot(src);
     write(path.join(dir,"profile.json"),src.profile);
     write(path.join(dir,"plan.json"),report);
-    checkAssets(input);
-    browser = await openBrowser();
-    progress(job,null,"baseline");
-    job.baseline = await replay(browser,input,src.config,path.join(dir,"baseline"));
+    const needH5Baseline = src.profile.kind !== "douyin-xiaozhan-standard" &&
+      job.targets.some(t => t.platformId !== "douyin-xiaozhan");
+    if (src.profile.kind !== "douyin-xiaozhan-standard") checkAssets(input);
+    if (needH5Baseline) {
+      browser = await openBrowser();
+      progress(job,null,"baseline");
+      job.baseline = await replay(browser,input,src.config,path.join(dir,"baseline"));
+    } else {
+      progress(job,null,"baseline");
+      job.baseline = { status: "not_applicable", environment: "douyin-cli", reason: "抖音小站专用迁移由官方 CLI 与双 DPR 模拟器验收" };
+    }
     const releaseId = "rel_" + randomUUID(), releaseDir = record("releases",releaseId);
+    let douyinActions;
     job.stagingId=releaseId;
     for (const t of job.targets) {
       const platform = t.platformId;
@@ -79,6 +88,11 @@ export async function runJob(id,settings={}) {
         const prefixDir = platform === "taptap-play" ? "game" : "";
         const notify=phase=>progress(job,t,phase);
         const validate=async (dest,patched=false)=>{
+          if (platform === "douyin-xiaozhan") {
+            const built = buildAndValidateDouyin({ input, dest, target: t, src, notify, checkCancel });
+            douyinActions = built.douyinActions;
+            return built;
+          }
           notify("transforming");
           const work = path.join(dest,"work"), sealed = path.join(dest,"candidate");
           if (!patched) fs.cpSync(input,work,{recursive:true});
@@ -105,6 +119,15 @@ export async function runJob(id,settings={}) {
           fs.copyFileSync(zip,archive);
           const bytes=fs.readFileSync(archive);
           if (digest(bytes)!==row.archiveSha256) fail("CHECKPOINT_CHANGED","恢复过程中 ZIP 已变化");
+          if (platform === "douyin-xiaozhan") {
+            const tree = unpackDouyinZip(archive, payload, row.payloadTreeSha256);
+            checkDouyinPackageStructure(payload);
+            const result = verifyDouyinZip({ zipPath: archive, evidenceDir: path.join(out, "evidence"),
+              actions: src.config.adapt?.douyin?.actions ?? null, cli: findDouyinCli(), checkCancel });
+            Object.assign(t, { restoredFrom: job.resumeFrom, strategy: row.strategy, blockers: [], readiness: "ready" });
+            return { sealed, change: row.changes[0], external: { ok: true, external: [] },
+              artifact: { sha256: row.archiveSha256, zipBytes: bytes.length }, tree, result };
+          }
           unpackCandidate(archive,payload,row.payloadTreeSha256,prefixDir?prefixDir+"/":"");
           const external=checkAssets(payload);
           const result=await replay(browser,payload,src.config,path.join(out,"evidence"),platform);
@@ -117,12 +140,13 @@ export async function runJob(id,settings={}) {
         };
         const completed=checkpoint(job,platform);
         const {sealed,change,external,artifact,tree,result}=completed ? await restore(completed) :
+          platform === "douyin-xiaozhan" ? await validate(out, false) :
           await attemptTarget({job,t,out,input,settings,notify,checkCancel,validate,config:src.config});
         checkCancel();
         t.changes=[change];
         t.archiveRoot = prefixDir || ".";
-        t.checks = {assets:"passed", zip:"passed", external, browser:result,
-          official:t.official?"not_run":"not_applicable"};
+        const officialStatus = platform === "douyin-xiaozhan" ? "cli_simulator_passed" : (t.official ? "not_run" : "not_applicable");
+        t.checks = {assets:"passed", zip:"passed", external, browser:result, official:officialStatus};
         t.outcome = result.status==="passed" && !t.official ? "verified" : "candidate";
         t.reason = [result.reason,t.official].filter(Boolean).join("；");
         t.payloadTreeSha256 = tree.sha;
@@ -147,6 +171,7 @@ export async function runJob(id,settings={}) {
     if (targets.length) {
       const verification = {replay:src.config.adapt?.replay??null};
       if (src.config.adapt?.seed !== undefined) verification.seed = src.config.adapt.seed;
+      if (douyinActions !== undefined) verification.douyinActions = douyinActions;
       verification.orientation = src.config.platforms?.["taptap-play"]?.screenOrientation;
       const release = {schemaVersion:1,releaseId,jobId:id,projectId:src.projectId,sourceTreeSha256:src.tree.sha,
         verification,createdAt:new Date().toISOString(),planDigest:report.planId,platforms:report.targets.map(t=>t.platformId),targets};

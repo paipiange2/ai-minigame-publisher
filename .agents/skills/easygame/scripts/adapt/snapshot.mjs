@@ -71,12 +71,27 @@ export function source(project) {
   if (fs.existsSync(cfg) && fs.lstatSync(cfg).isSymbolicLink()) fail("UNSAFE_PATH", "配置不能为链接");
   const config = fs.existsSync(cfg) ? read(cfg) : {};
   let web = inside(root, config.entryDir || ".");
-  if (!fs.existsSync(path.join(web, "index.html"))) web = path.join(web, "dist");
-  if (!fs.existsSync(path.join(web, "index.html"))) fail("NEEDS_BUILD", "请先生成 index.html 或 dist/index.html");
+  if (!fs.existsSync(path.join(web, "index.html")) && fs.existsSync(path.join(web, "dist", "index.html"))) {
+    web = path.join(web, "dist");
+  }
+  const hasIndex = fs.existsSync(path.join(web, "index.html"));
+  const isDouyinStandard = !hasIndex &&
+    fs.existsSync(path.join(web, "game.js")) &&
+    fs.existsSync(path.join(web, "game.json")) &&
+    fs.existsSync(path.join(web, "project.config.json"));
+  if (!hasIndex && !isDouyinStandard) fail("NEEDS_BUILD", "请先生成 index.html 或 dist/index.html");
   inside(root, fs.realpathSync(web));
   if (path.relative(root, web) !== path.relative(root, fs.realpathSync(web))) fail("UNSAFE_PATH", "入口不能通过链接访问");
   if (!path.relative(root, store()).startsWith("..") && !path.isAbsolute(path.relative(root, store()))) fail("OUTSIDE_ROOT", "构建缓存必须位于工程之外");
   const tree = inventory(web, new Set(config.exclude || []));
+  if (isDouyinStandard) {
+    const profile = {
+      schemaVersion: 1, sourceTreeSha256: tree.sha, kind: "douyin-xiaozhan-standard", entry: "game.js",
+      webRoot: path.relative(root, web) || ".", size: tree.size, files: tree.files.length,
+      renderers: ["canvas"], title: config.title || path.basename(root), ready: false
+    };
+    return { root, web, config, profile, tree, projectId: digest(root) };
+  }
   if (!tree.files.some(([f]) => f === "index.html")) fail("NEEDS_BUILD", "找不到可发布的 index.html");
   const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
   const markup = maskInertHtml(html);
@@ -85,12 +100,15 @@ export function source(project) {
     executableScript(attrs) && hook.test(code));
   const ready=inlineReady||tree.files.some(([file,size])=>/\.m?js$/i.test(file)&&size<2*1024**2&&
     hook.test(fs.readFileSync(path.join(web,file),"utf8")));
+  const names = new Set(tree.files.map(([f]) => f));
+  const douyinProject = names.has("openplay.json") && names.has("scenes/feed.js") && names.has("scenes/detail.js");
   const profile = {
     schemaVersion: 1, sourceTreeSha256: tree.sha, kind: "h5-web", entry: "index.html",
     webRoot: path.relative(root, web) || ".", size: tree.size, files: tree.files.length,
     renderers: [/<canvas\b/i.test(markup) ? "canvas" : "dom"],
     title: config.title || htmlTitle(html) || path.basename(root),
-    ready
+    ready,
+    ...(douyinProject ? { douyinProject: true } : {})
   };
   return { root, web, config, profile, tree, projectId: digest(root) };
 }

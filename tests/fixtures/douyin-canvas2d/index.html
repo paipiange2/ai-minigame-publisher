@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>拾光星海</title>
+<style>html,body{margin:0;height:100%;background:#0f172a;overflow:hidden}canvas{display:block;width:100%;height:100%}</style>
+</head>
+<body>
+<canvas id="game" width="720" height="1280"></canvas>
+<script type="module">
+import { createGame } from "./src/game.js";
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const box = { left: 40, top: 80, right: 680, bottom: 1200 };
+let score = 0;
+const host = {
+  scene: "detail", width: 720, height: 1280, box, safe: box, font: "sans-serif",
+  get score() { return score; }, get best() { return score; },
+  setScore(v) { score = v; }, addScore(d) { score += d; },
+  invalidate() { render(); }, vibrate() {},
+  centeredBand(top, bottom) { return { left: box.left, top, right: box.right, bottom, width: box.right - box.left, cx: 360 }; },
+  placeCenteredHitbox(spec) { return { x: 360 - spec.width / 2, y: spec.preferredY - spec.height / 2, width: spec.width, height: spec.height, cx: 360, cy: spec.preferredY }; },
+  drawFittedText(text, x, y, _w, _h, opts) { ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = `${opts?.fontWeight || "normal"} ${opts?.fontSize || 24}px sans-serif`; ctx.fillText(text, x, y); }
+};
+const game = createGame(host);
+function render() {
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  game.render(ctx, box);
+}
+canvas.addEventListener("pointerdown", e => {
+  const r = canvas.getBoundingClientRect();
+  game.onTap({ x: (e.clientX - r.left) * (canvas.width / r.width), y: (e.clientY - r.top) * (canvas.height / r.height) });
+  render();
+});
+render();
+document.dispatchEvent(new Event("easygame:ready"));
+</script>
+</body>
+</html>

@@ -95,7 +95,7 @@ jobs:
       - name: Replay the packaged game in Chromium
         shell: bash
         run: |
-          node --test tests/adapt-browser.test.mjs tests/adapt-repair.test.mjs tests/adapt-compact.test.mjs tests/adapt-audit.test.mjs tests/adapt-reference.test.mjs tests/adapt-type-context.test.mjs
+          node --test tests/adapt-browser.test.mjs tests/adapt-repair.test.mjs tests/adapt-compact.test.mjs tests/adapt-audit.test.mjs tests/adapt-reference.test.mjs tests/adapt-type-context.test.mjs tests/adapt-douyin.test.mjs
           node --test --test-name-pattern="Studio task center" tests/publish.test.mjs
           node --test tests/promo.test.mjs
           node scripts/check-install.mjs

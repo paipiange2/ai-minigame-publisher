@@ -894,8 +894,9 @@ function resetAdapt() {
 function setupAdapt(ids) {
   if (!ids?.length) return;
   adaptEl("adaptPanel").classList.remove("hidden");
+  const optIn = new Set(["douyin-xiaozhan"]);
   adaptEl("adaptChoices").innerHTML = ids.map(id =>
-    `<label><input type="checkbox" checked value="${esc(id)}"> ${esc(STATE.platforms.find(p => p.id === id)?.name || id)}</label>`).join("");
+    `<label><input type="checkbox" ${optIn.has(id) ? "" : "checked"} value="${esc(id)}"> ${esc(STATE.platforms.find(p => p.id === id)?.name || id)}</label>`).join("");
   adaptEl("adaptChoices").onchange = resetAdapt;
   for (const id of ["adaptMode","adaptCalls","adaptTokens"]) adaptEl(id).onchange=resetAdapt;
   for (const id of ["inpTitle","inpSummary","inpVersion","inpAccent","inpBanner","inpRoundSeconds"]) {
@@ -933,13 +934,15 @@ function renderAdapt(job, release) {
         <pre style="white-space:pre-wrap;max-height:240px;overflow:auto">${esc(a.diff||"未应用补丁")}</pre></details>`).join("")}
       <details><summary>${t.changes ? "改动与检查" : "适配计划"}</summary>
         ${esc(t.steps?.join(" → "))}
-        ${(t.changes || []).map(c => `<div>${esc(c.file)} · ${c.bytes} B · ${esc(c.sdk || "布局适配")}</div>`).join("")}
-        ${t.checks ? `<div>资源：${esc(t.checks.assets)} · ZIP：${esc(t.checks.zip)} · 试玩：${esc(t.checks.browser.status)}</div>` : ""}
+        ${(t.changes || []).map(c => c.mode
+          ? `<div>${esc(c.file)} · 模式 ${esc(c.mode)} · ${esc(c.feedOrientation || c.orientation)} / ${esc(c.detailEntryMode)}</div>`
+          : `<div>${esc(c.file)} · ${c.bytes ?? 0} B · ${esc(c.sdk || "布局适配")}</div>`).join("")}
+        ${t.checks ? `<div>资源：${esc(t.checks.assets)} · ZIP：${esc(t.checks.zip)} · 试玩：${esc(t.checks.browser.status)}${t.checks.browser.cliVersion ? ` · 抖音 CLI ${esc(t.checks.browser.cliVersion)}（双 DPR 错位：${t.checks.browser.feed?.dprLayoutMismatch ? "是" : "否"}，真机：${esc(t.checks.browser.deviceValidation || "未验证")}）` : ""}</div>` : ""}
         <div class="muted">${esc(t.guide)}</div>
       </details>
       ${artifact ? `<div class="row-start" style="margin-top:6px">
         ${status==="verified"?`<label><input type="checkbox" data-deliver="${esc(t.platformId)}"> 选入发布</label>`:""}
-        <a class="btn sm" href="${esc(artifact.previewUrl)}" target="_blank" rel="noopener noreferrer">试玩</a>
+        ${artifact.previewUrl ? `<a class="btn sm" href="${esc(artifact.previewUrl)}" target="_blank" rel="noopener noreferrer">试玩</a>` : `<span class="muted small">需用抖音小站 CLI 模拟器/真机预览</span>`}
         <button class="btn sm" data-check="${esc(t.platformId)}">复验此包</button>
         <a class="btn sm" href="${esc(artifact.downloadUrl)}" download>下载${status === "candidate" ? "候选" : ""} ZIP · ${(artifact.zipBytes / 1024).toFixed(1)} KB</a>
       </div>` : ""}

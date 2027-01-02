@@ -48,6 +48,146 @@ test("skip ambiguous, already awaited, concurrent or out-of-scope loaders",()=>{
     assert.throws(()=>locate(layout,"join",override),{code:"NO_SAFE_CONTEXT"});
 });
 
+const levels=`async function load() { return [1,2]; }
+async function show() {
+  const levels = load();
+  return levels.map(String).join("-");
+}`;
+const localLevels=levels.replace("return [1,2]","const items = [1,2]; return items");
+test("an adjacent local array return allows only awaiting the loader, with or without prior awaits",()=>{
+  for(const [property,snippet] of [
+    ["map",localLevels],
+    ["join",localLevels.replace("const items","await prepare(); await ready(); const items").replace(".map(String)","")]
+  ]) {
+    const receiver="levels",fix=locate(snippet,property,{receiver});
+    const req=compactRequest({issue:"PAGE_ERROR",location:{file:"a.js",line:4,receiver,property},
+      sources:[{file:"a.js",startLine:1,snippet,fix}]});
+    assert.deepEqual(req.response_format.json_schema.schema.properties.operation.enum,["await","skip"]);
+    const {edits}=req.decode({operation:"await"});
+    assert.equal(edits.length,1);
+    assert.equal(edits[0].before,"  const levels = load();");
+    assert.equal(edits[0].after,"  const levels = await load();");
+    assert.throws(()=>req.decode({operation:"awaitAll"}),{code:"PATCH_RANGE"});
+  }
+});
+
+test("reject escaping, shadowed, mutable, indirect or nonadjacent local array returns",()=>{
+  const check=code=>locate(code,"map",{receiver:"levels"});
+  for(const body of [
+    "let items = []; return items", "const items = [], other = []; return items",
+    "const [items] = [[]]; return items", "const items = source; return items",
+    "const items = Promise.resolve([]); return items", "const items = flag ? [] : []; return items",
+    "const items = []; items = []; return items", "const items = []; items.push(1); return items",
+    "const items = []; publish(items); return items", "const items = []; tick(); return items",
+    "const items = []; await tick(); return items", "const items = []; await mutate(items); return items",
+    "await schedule(() => items.push(1)); const items = []; return items",
+    "const items = [() => items]; return items", "const items = []; return (publish(items), items)",
+    "if (flag) return []; const items = []; return items", "const items = []; return items.slice()"
+  ]) assert.throws(()=>check(levels.replace("return [1,2]",body)),{code:"NO_SAFE_CONTEXT"},body);
+  for(const bad of [
+    "const items = [];\n"+localLevels, "const items = [];\n"+levels.replace("return [1,2]","return items"),
+    localLevels.replace("async ",""),localLevels.replace("return levels","tick(); return levels")
+  ]) assert.throws(()=>check(bad),{code:"NO_SAFE_CONTEXT"},bad);
+});
+
+const resolvedLevels=levels.replace("return [1,2]","return Promise.resolve([1,2])");
+const awaitedLevels=resolvedLevels.replace("return Promise","await delay(); return await Promise");
+const arrowLevels=levels.replace("async function load() { return [1,2]; }",
+  "const load = async x => Promise.resolve([x,2]);").replace("= load();","= load(1);");
+const resolvedLoaders=[resolvedLevels,awaitedLevels,arrowLevels];
+test("a local async return of Promise.resolve(array) uses the same bounded await for map and join",()=>{
+  for(const code of resolvedLoaders) for(const property of ["map","join"]) {
+    const snippet=property==="map"?code:code.replace(".map(String)","");
+    const receiver="levels",fix=locate(snippet,property,{receiver});
+    assert.deepEqual(fix,{kind:"await",line:3,offset:17,insert:"await "});
+    const req=compactRequest({issue:"PAGE_ERROR",location:{file:"a.js",line:4,receiver,property},
+      sources:[{file:"a.js",startLine:1,snippet,fix}]});
+    assert.deepEqual(req.response_format.json_schema.schema.properties.operation.enum,["await","skip"]);
+    const [edit]=req.decode({operation:"await"}).edits;
+    assert.equal(snippet.replace(edit.before,edit.after),snippet.replace("= load(","= await load("));
+  }
+});
+
+test("untrusted Promise bindings, mutations and escapes disqualify a resolved array even outside the excerpt",()=>{
+  for(const before of [
+    "const Promise = other;",'import Promise from "./polyfill.js";',"Promise = other;",
+    "Promise.resolve = fake;",'Promise["resolve"] ||= fake;',"delete Promise.resolve;",
+    "const P = Promise; P.resolve = fake;","mutate(Promise);",
+    'Object.defineProperty(Promise,"resolve",{value:fake});',"Reflect.set(Promise,'resolve',fake);",
+    "window.Promise = other;","globalThis['Promise'].resolve = fake;",
+    "const root = self; root.Promise = other;",'eval("Promise.resolve = fake");',
+    "document.defaultView.Promise.resolve = fake;","const root = this; root[key] = fake;",
+    "const {constructor: P} = (async()=>{})(); P.resolve = fake;"
+  ]) for(const code of resolvedLoaders) assert.throws(()=>locate(`${before}\n${code}`,"map",{receiver:"levels",first:2}),
+    {code:"NO_SAFE_CONTEXT"},before);
+  for(const code of resolvedLoaders) {
+    const shadow=code.replace("function load()","function load(Promise)").replace("async x =>","async Promise =>");
+    assert.throws(()=>locate(shadow,"map",{receiver:"levels"}),{code:"NO_SAFE_CONTEXT"});
+  }
+});
+
+test("a resolve-like expression cannot authorize general promise or method repairs",()=>{
+  const check=(code,override={})=>locate(code,"map",{receiver:"levels",...override});
+  for(const value of [
+    "P.resolve([])","Promise.reject([])","Promise.resolve(items)","Promise.resolve({})",
+    "Promise.resolve()","Promise.resolve([], [])","Promise.resolve(...[[]])",
+    "Promise['resolve']([])","Promise?.resolve([])","Promise.resolve?.([])",
+    "Promise.resolve([]).then(transform)","Promise.resolve(ok ? [] : [])"
+  ]) for(const code of resolvedLoaders) {
+    const bad=code.replace(/Promise\.resolve\(\[[1x],2\]\)/,value);
+    assert.throws(()=>check(bad),{code:"NO_SAFE_CONTEXT"},bad);
+  }
+  for(const bad of [
+    awaitedLevels.replace("await delay()","delay()"),
+    awaitedLevels.replace("await delay()","if (flag) return []"),
+    awaitedLevels.replace("await Promise.resolve([1,2])","await [1,2]"),
+    awaitedLevels.replace("return await","return await await"),
+    arrowLevels.replace("async x","x"),arrowLevels.replace("const load","let load"),
+    arrowLevels.replace("Promise.resolve([x,2])","x ? [] : []")
+  ]) assert.throws(()=>check(bad),{code:"NO_SAFE_CONTEXT"},bad);
+  for(const bad of [resolvedLevels.replace("async ",""),resolvedLevels.replace("return Promise","if(ok) return []; return Promise"),
+    resolvedLevels.replace("const levels","let levels"),resolvedLevels.replace("return levels","tick(); return levels")])
+    assert.throws(()=>check(bad),{code:"NO_SAFE_CONTEXT"});
+  for(const override of [{receiver:undefined},{receiver:"other"},{column:10},{first:2}])
+    assert.throws(()=>check(resolvedLevels,override),{code:"NO_SAFE_CONTEXT"});
+});
+
+test("a direct array method failure authorizes only await on the exact producer",()=>{
+  for(const [property,snippet] of [["map",levels],["join",levels.replace(".map(String)","")
+    .replace("async function load() { return [1,2]; }","const load = async () => [1,2];")]]) {
+    const receiver="levels",fix=locate(snippet,property,{receiver});
+    const req=compactRequest({issue:"PAGE_ERROR",location:{file:"a.js",line:4,receiver,property},
+      sources:[{file:"a.js",startLine:1,snippet,fix}]});
+    assert.deepEqual(req.response_format.json_schema.schema.properties.operation.enum,["await","skip"]);
+    assert.equal(req.decode({operation:"await"}).edits[0].after,"  const levels = await load();");
+    assert.throws(()=>req.decode({operation:"awaitAll"}),{code:"PATCH_RANGE"});
+    assert.throws(()=>req.decode({replacement:"return []"}),{code:"PATCH_SCHEMA"});
+  }
+});
+
+test("refuse unproven array returns, shadowing, nonadjacent or ambiguous calls and mismatched stacks",()=>{
+  const check=(code,override={})=>locate(code,"map",{receiver:"levels",...override});
+  for(const code of [
+    levels.replace("async ",""),levels.replace("function load","function* load"),
+    levels.replace("async function show","function show"),levels.replace("show()","show(load)"),
+    levels.replace("const levels","const load = async () => []; const levels"),
+    "const levels = [];\n"+levels,levels.replace("const levels","let levels"),
+    levels.replace("= load()","= unknown()"),levels.replace("= load()","= api.load()"),
+    levels.replace("= load()","= load?.()"),levels.replace("= load()","= await load()"),
+    levels.replace("return [1,2]","return data"),levels.replace("return [1,2]","return {map:1}"),
+    levels.replace("return [1,2]","if (ok) return []; return [1]"),
+    levels.replace("return [1,2]","return ok ? [] : [1]"),
+    levels.replace("return levels","tick(); return levels"),levels.replace("return levels","use(levels); return levels"),
+    levels.replace("return levels","return ok && levels"),levels.replace("return levels","return () => levels"),
+    levels.replace("levels.map","data.levels.map"),levels.replace(".map(String)",".map"),
+    levels.replace(".map(String)",".map?.(String)"),levels.replace(".map(String)","?.map(String)")
+  ]) assert.throws(()=>check(code),{code:"NO_SAFE_CONTEXT"},code);
+  for(const override of [{receiver:undefined},{receiver:"other"},{column:10},{first:2},{last:3}])
+    assert.throws(()=>check(levels,override),{code:"NO_SAFE_CONTEXT"});
+  assert.throws(()=>locate(levels,"join",{receiver:"levels"}),{code:"NO_SAFE_CONTEXT"});
+  assert.throws(()=>locate(levels.replace(".map",".filter"),"filter",{receiver:"levels"}),{code:"NO_SAFE_CONTEXT"});
+});
+
 test("join a dense batch in input order, rejecting sparse lists, unknown mappers and shadowed Promise",()=>{
   const batch=layout.replace("const layout = load();","const ids = [1,2];\n  const layout = ids.map(load);")
     .replace("layout.tiles","layout[1].tiles");

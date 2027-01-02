@@ -120,9 +120,13 @@ export function excerpts(root,files,location,compact=false,scope) {
       const reference=compact && location?.missing ? referenceContext({code,line:anchor+1,
         column:location.column-(anchor===0?indent:0),missing:location.missing,snippet}):null;
       const fix=compact && location?.property ? typeContext({code,line:anchor+1,
-        column:location.column-(anchor===0?indent:0),property:location.property,
+        column:location.column-(anchor===0?indent:0),property:location.property,receiver:location.receiver,
         callerLine:location.callerLine-start+1,callerColumn:location.callerColumn-(location.callerLine===start?indent:0),
         first:a+1,last:end}):null;
+      if(fix && location.receiver) {
+        const before=lines[fix.line-1];
+        if(text.indexOf(before)!==text.lastIndexOf(before)) fail("NO_SAFE_CONTEXT","异步调用行无法唯一定位");
+      }
       if(fix) fix.line+=start-1;
       result.push({file,baseSha256:digest(bytes),startLine:start+a,snippet,...(reference?{reference}:{}),...(fix?{fix}:{}),
         ...(compact && snippet!==code?{partial:true}:{})});

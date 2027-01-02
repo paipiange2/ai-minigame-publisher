@@ -15,7 +15,15 @@ const cases=[
   {name:"parallel-layers",platform:"bilibili-toy",operations:["awaitAll"],batch:true},
   {name:"late-paint",platform:"youtube-playables",operations:["await"],late:true},
   {name:"inline-mapper",platform:"crazygames",operations:["awaitAll"],batch:"inline"},
-  {name:"fan-out-painter",platform:"telegram-miniapp",operations:["awaitAll","bind"],batch:"calls"}
+  {name:"fan-out-painter",platform:"telegram-miniapp",operations:["awaitAll","bind"],batch:"calls"},
+  {name:"pending-levels",platform:"itch-io",operations:["await"],arrayMethod:"map"},
+  {name:"pending-route",platform:"youtube-playables",operations:["await","bind"],arrayMethod:"join",inline:true},
+  {name:"resolved-levels",platform:"bilibili-toy",operations:["await"],arrayMethod:"map",resolved:true},
+  {name:"resolved-route",platform:"telegram-miniapp",operations:["await","bind"],arrayMethod:"join",resolved:true,inline:true},
+  {name:"local-levels",platform:"taptap-play",operations:["await"],arrayMethod:"map",local:true},
+  {name:"local-route",platform:"youtube-playables",operations:["await","bind"],arrayMethod:"join",local:true,inline:true},
+  {name:"awaited-levels",platform:"crazygames",operations:["await"],arrayMethod:"map",resolved:"await"},
+  {name:"arrow-route",platform:"telegram-miniapp",operations:["await","bind"],arrayMethod:"join",resolved:"arrow",inline:true}
 ];
 const state=text=>({expect:"#state",text,timeoutMs:900,stableMs:100});
 const click=(id,text)=>({click:"#"+id,...state(text),requireChange:true});
@@ -32,7 +40,8 @@ const home=verify?path.resolve(process.argv[3]):fs.mkdtempSync(path.resolve("run
 process.env.EASYGAME_ADAPT_HOME=home;
 console.log(home);
 
-function sample({operations,inline,batch,late},fixed=false) {
+function sample({operations,inline,batch,late,arrayMethod,resolved,local},fixed=false) {
+  const wait=ms=>resolved?"Promise.resolve()":`new Promise(resolve=>setTimeout(resolve,${ms}))`;
   const tasks=batch==="inline"?"[0,1,2].map(async id => loadLayer(id))":
     batch==="calls"?"[loadLayer(0), loadLayer(1), loadLayer(2)]":"[0,1,2].map(loadLayer)";
   const getLayers=`const layers = ${fixed?`await Promise.all(${tasks})`:tasks};
@@ -62,22 +71,33 @@ function sample({operations,inline,batch,late},fixed=false) {
     const layout = ${fixed || !operations.includes("await")?"await ":""}getLayout();
     state.textContent = layout.tiles.join("-");
   } else state.textContent = (await getLayout()).tiles.join("-");`;
+  const levels='[round ? "C" : "A", round ? "D" : "B"]';
+  const result=resolved?`${resolved==="await"?"await ":""}Promise.resolve(${levels})`:levels;
+  const loader=resolved==="arrow"?`const loadLevels = async round => ${result};`:`async function loadLevels(round) {
+    await ${wait(45)};
+    ${local?`const items = ${levels};\n    return items;`:`return ${result};`}
+  }`;
+  const route=`${loader}
+  if (adapted) {
+    const levels = ${fixed?"await ":""}loadLevels(index++ % 2);
+    state.textContent = levels.${arrayMethod==="map"?'map(letter => letter.trim()).':""}join("-");
+  } else state.textContent = (await loadLevels(index++ % 2)).join("-");`;
   const code=`"use strict";
 const adapted = document.querySelector("meta[name=easygame-target]");
 const state = document.querySelector("#state");
 let index=0;
 async function getLayout() {
-  await new Promise(resolve=>setTimeout(resolve,45));
+  await ${wait(45)};
   const tiles = index++ % 2 ? ["C","D"] : ["A","B"];
   return {tiles};
 }
 document.querySelector("#load").onclick=async () => {
   ${late?`state.textContent = index % 2 ? "C-D" : "A-B";
   await new Promise(resolve=>setTimeout(resolve,40));
-  `:""}${batch?concurrent:single}
+  `:""}${arrayMethod?route:batch?concurrent:single}
 };
 document.querySelector("#paint").onclick=async () => {
-  await new Promise(resolve=>setTimeout(resolve,35));
+  await ${wait(35)};
   const painter = {
     prefix:"Map:",
     paint(text) { return this.prefix + text; }
@@ -125,7 +145,9 @@ async function run(c,row) {
     const step=operation==="bind"?3:2;
     const failure=read(path.join(home,"jobs",job.jobId,"targets",platform,i?`attempt-${i}`:"","evidence/replay.json"));
     assert.equal(failure.error.code,"PAGE_ERROR");
-    assert.ok(failure.error.message.endsWith(`TypeError: Cannot read properties of undefined (reading '${operation==="bind"?"prefix":"join"}')`));
+    const reason=c.arrayMethod && operation==="await" ? `levels.${c.arrayMethod} is not a function` :
+      `Cannot read properties of undefined (reading '${operation==="bind"?"prefix":"join"}')`;
+    assert.ok(failure.error.message.endsWith(`TypeError: ${reason}`),failure.error.message);
     assert.equal(failure.steps.length,step);
     assert.equal(failure.steps.at(-1).status,"failed");
     if(c.late) {
@@ -155,7 +177,7 @@ async function run(c,row) {
 const file=path.join(home,"report.json");
 const report=verify?read(file):{model:settings.model,cases,steps,rows:[]};
 // Older reports predate the parallel-layer, late-paint and fan-out challenges.
-const active=verify && [3,4,5].includes(report.cases.length)?cases.slice(0,report.cases.length):cases;
+const active=verify && [3,4,5,7,9,11,13].includes(report.cases.length)?cases.slice(0,report.cases.length):cases;
 assert.deepEqual(report.cases,active);
 assert.deepEqual(report.steps,steps);
 if(verify) assert.equal(report.rows.length,active.length);

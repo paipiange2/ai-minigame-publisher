@@ -1,4 +1,4 @@
-// Inject two faults that only surface on separate saved-game reloads.
+// Inject two faults that only surface on separate saved-game navigations.
 // The source lock, engine library, board rules and expected move outcomes
 // are retained. Only the temporary copy gains a move log and restore flow.
 import assert from "node:assert/strict";
@@ -31,7 +31,8 @@ function instrument(html) {
   function play(x,y) {`);
   change("const r = canvas.getBoundingClientRect();","");
   change("x:2*(e.clientX-r.left)/r.width-1,y:1-2*(e.clientY-r.top)/r.height","x,y");
-  change(`      hit.object.userData.action();`,`      moves.push([x,y]);
+  // Persist the selected column rather than a device-dependent click point.
+  change(`      hit.object.userData.action();`,`      moves.push(Math.round(x/.52));
       hit.object.userData.action();`);
   change(`  });
   function reset() {`,`  }
@@ -49,12 +50,12 @@ function instrument(html) {
   render();
   async function decodeMoves() {
     await new Promise(resolve=>setTimeout(resolve,60));
-    return {path:JSON.parse(saved)};
+    return [...JSON.parse(saved)];
   }
   const adapted=document.querySelector("meta[name=easygame-target]");
   if (saved && adapted) {
     const decoded = decodeMoves();
-    const path = decoded.path.slice();
+    const path = decoded.map(column=>[column*.52,-.576]);
     if (path.length>=4) {
       const player = {
         moves:path,
@@ -64,18 +65,26 @@ function instrument(html) {
       restore();
     } else path.forEach(([x,y])=>play(x,y));
   } else if (saved) {
-    (await decodeMoves()).path.forEach(([x,y])=>play(x,y));
+    (await decodeMoves()).forEach(column=>play(column*.52,-.576));
   }
   document.dispatchEvent`);
   return html;
 }
 
 function configure(round) {
-  const load=i=>({reload:true,expect:"output",text:round[i].text,timeoutMs:1800,stableMs:160});
+  const load=i=>({[i===4 || i===0?"reopen":"reload"]:true,expect:"output",text:round[i].text,timeoutMs:1800,stableMs:160});
   const move=i=>({...round[i],timeoutMs:2000,requireChange:true,stableMs:110});
   assert.equal(round.length,8);
-  return [round[0],move(1),move(2),load(2),move(3),move(4),load(4),move(5),move(6),
+  const steps=[round[0],move(1),move(2),load(2),move(3),move(4),load(4),move(5),move(6),
     load(6),move(7),load(0),move(1),move(2),move(3),move(4),move(5),move(6),move(7)];
+  const columns=[0,1,-1,0,1,-1];
+  let count=0;
+  return steps.map(step=>{
+    if(step.click==="canvas") count++;
+    if(step.click==="#reset") count=0;
+    const expected=count?{value:JSON.stringify(columns.slice(0,count))}:{absent:true};
+    return {...step,expectStorage:[{localStorage:"reef",...expected}]};
+  });
 }
 
 async function create() {
@@ -97,13 +106,15 @@ async function create() {
   console.log(job.jobId,job.targets.map(t=>[t.platformId,t.outcome,t.code,t.reason]));
   assert.equal(job.baseline.status,"passed");
   assert.equal(job.ai.engine,"three");
-  const report={sample:spec.id,source:spec.sha256,jobId:job.jobId,releaseId:job.releaseId,steps,
+  const report={version:2,sample:spec.id,source:spec.sha256,jobId:job.jobId,releaseId:job.releaseId,steps,
     model:settings.model,usage:job.ai.usage,rows:[]};
   write(file,report);
   return report;
 }
 
 const report=verify?read(file):await create();
+assert.ok(report.version===undefined || report.version===2);
+const extended=report.version===2;
 assert.equal(report.source,spec.sha256);
 assert.match(report.jobId,/^[\w-]+$/);
 const job=read(path.join(home,"jobs",report.jobId,"job.json"));
@@ -117,11 +128,14 @@ for(const t of job.targets) {
   for (const [folder,step,prop] of [["",4,"slice"],["attempt-1",7,"moves"]]) {
     const trace=read(path.join(home,"jobs",job.jobId,"targets",t.platformId,folder,"evidence/replay.json"));
     assert.equal(trace.error.code,"PAGE_ERROR");
-    assert.ok(trace.error.message.endsWith(`(reading '${prop}')`));
+    assert.ok(trace.error.message.endsWith(extended && step===4?"decoded.map is not a function":`(reading '${prop}')`));
     assert.equal(trace.steps.length,step);
-    assert.equal(trace.steps.at(-1).reload,true);
+    const reopen=extended && step===7;
+    assert.equal(trace.steps.at(-1)[reopen?"reopen":"reload"],true);
     assert.equal(trace.steps.at(-1).status,"failed");
-    assert.equal(trace.loads.at(-1).navigationType,"reload");
+    assert.equal(trace.loads.at(-1).navigationType,reopen?"navigate":"reload");
+    if(extended) for(const s of trace.steps.slice(0,-1))
+      assert.deepEqual(s.observedStorage,report.steps[s.step-1].expectStorage);
   }
   if(!verify) {
     const payload=path.join(job.releaseDir,t.platformId,"payload");
@@ -138,16 +152,19 @@ const rows=job.targets.map((t,i)=>{
   const trace=read(path.join(target.evidence,"replay.json"));
   checkReplay(trace,target,report.steps);
   assert.deepEqual(trace.loads.map(l=>l.step),[0,4,7,10,12]);
-  for(const s of trace.steps.filter(s=>s.reload)) assert.equal(s.before,s.actual);
+  for(const s of trace.steps.filter(s=>s.reload || s.reopen)) assert.equal(s.before,s.actual);
+  if(extended) assert.deepEqual(trace.loads.map(l=>l.tab),[1,1,2,2,3]);
   if(t.platformId==="youtube-playables") {
     const offline=read(path.join(target.evidence,"sdk-offline/replay.json"));
     assert.equal(offline.offline,true);
     assert.equal(offline.status,"passed");
     assert.deepEqual(offline.steps.map(s=>s.actual),trace.steps.map(s=>s.actual));
+    if(extended) assert.deepEqual(offline.steps.map(s=>s.observedStorage),report.steps.map(s=>s.expectStorage));
     assert.deepEqual(offline.loads.map(l=>l.events),Array.from({length:5},()=>["ready"]));
   }
   const row={platform:t.platformId,outcome:target.outcome,steps:trace.steps.length,
-    reloads:trace.loads.length-1,zip:target.archiveSha256,passed:true};
+    reloads:trace.steps.filter(s=>s.reload).length,...(extended?{reopens:trace.steps.filter(s=>s.reopen).length}:{}),
+    zip:target.archiveSha256,passed:true};
   if(verify) assert.deepEqual(row,report.rows[i]);
   return row;
 });

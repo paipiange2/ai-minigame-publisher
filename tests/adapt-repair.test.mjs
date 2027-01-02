@@ -288,6 +288,130 @@ again.onclick=()=>{
   assert.equal(inventory(input).sha,original);
 });
 
+test("compact refuses unrelated method errors and mismatched array diagnostics before model use",async t=>{
+  const {input,settings,options,requests,ai}=await mock(t,()=>500);
+  settings.format="compact";
+  const file="src/main.js",line="  return levels.map(String);";
+  fs.writeFileSync(path.join(input,file),`async function load(){return [1];}
+async function show(){
+  const levels = load();
+${line}
+}`);
+  const column=line.indexOf("map")+1;
+  for(const [method,at=column] of [["levels.filter"],["levels.join"],["others.map"],["levels.map",column-1],
+    ["obj.levels.map"],["map"],["levels.map()"]]) {
+    options.validate=async ()=>{
+      throw Object.assign(new Error(`TypeError: ${method} is not a function`),
+        {code:"PAGE_ERROR",location:{file,line:4,column:at}});
+    };
+    await assert.rejects(attemptTarget(options),{code:"NO_SAFE_CONTEXT"},method);
+  }
+  fs.appendFileSync(path.join(input,file),"\nasync function other(){\n  const levels = load();\n}");
+  assert.throws(()=>excerpts(input,[file],{file,line:4,column,receiver:"levels",property:"map"},true),
+    {code:"NO_SAFE_CONTEXT"});
+  assert.equal(ai.usage.calls,0);
+  assert.deepEqual(requests,[]);
+});
+
+test("compact chains map and join failures by awaiting only the two local array producers",async t=>{
+  if(!await browserAvailable(t)) return;
+  const {input,settings,requests}=await mock(t,()=>({operation:"await"}));
+  const file=path.join(input,"src/main.js");
+  fs.appendFileSync(file,`
+async function loadLevels() { await Promise.resolve(); return [1]; }
+const loadReset = async () => [0];
+if(document.querySelector("meta[name=easygame-target]")) {
+  document.querySelector("#star").onclick=async () => {
+    const levels = loadLevels();
+    counter.value = levels.map(String).join("");
+  };
+  document.querySelector("#restart").onclick=async () => {
+    const levels = loadReset();
+    counter.value = levels.join("");
+  };
+}`);
+  const original=fs.readFileSync(file,"utf8");
+  const job=await build(input,["itch-io"],{...settings,format:"compact",mode:"repair",calls:2});
+  const [target]=job.targets;
+  assert.equal(target.outcome,"verified",JSON.stringify(target));
+  assert.deepEqual(requests.map(r=>r.detail),["levels.map is not a function","levels.join is not a function"]);
+  assert.deepEqual(target.attempts.map(a=>[a.operation,a.replayStep,a.code]),
+    [["await",1,"PAGE_ERROR"],["await",2,"PASSED"]]);
+  assert.equal(target.attempts[0].advancedTo,2);
+  assert.equal(fs.readFileSync(path.join(job.releaseDir,"itch-io","payload/src/main.js"),"utf8"),
+    original.replace("= loadLevels();","= await loadLevels();").replace("= loadReset();","= await loadReset();"));
+  assert.equal(fs.readFileSync(file,"utf8"),original);
+});
+
+test("native quota failures never request a rewrite or expose the failing slot in diagnostics",async t=>{
+  if(!await browserAvailable(t)) return;
+  const {input,settings,requests}=await mock(t,()=>500);
+  fs.appendFileSync(path.join(input,"src/main.js"),`
+const target = document.querySelector("meta[name=easygame-target]")?.content;
+if(target) {
+  const write = () => localStorage.setItem("private-slot-082", "x".repeat(8*1024*1024));
+  document.querySelector("#star").onclick=target==="itch-io" ? write : async () => {
+    await Promise.resolve();
+    write();
+  };
+}`);
+  const job=await build(input,["itch-io","taptap-play"],{...settings,mode:"repair"});
+  assert.equal(job.baseline.status,"passed");
+  assert.equal(job.targets.length,2);
+  for(const target of job.targets) {
+    assert.equal(target.code,"BROWSER_QUOTA_EXCEEDED",target.reason);
+    assert.equal(target.location.step,1);
+    assert.ok(!target.reason.includes("private-slot"));
+    const trace=JSON.parse(fs.readFileSync(path.join(process.env.EASYGAME_ADAPT_HOME,"jobs",job.jobId,
+      "targets",target.platformId,"evidence","replay.json")));
+    assert.equal(trace.error.code,target.code);
+    assert.equal(trace.steps[0].status,"failed");
+    assert.ok(!JSON.stringify(trace).includes("private-slot"));
+  }
+  assert.deepEqual(requests,[]);
+  assert.ok(!job.releaseId);
+});
+
+test("an await repair that restores the score but loses the save cannot be cached or sealed",async t=>{
+  if(!await browserAvailable(t)) return;
+  const {input,settings,requests}=await mock(t,()=>({operation:"await"}));
+  fs.appendFileSync(path.join(input,"src/main.js"),`
+async function loadLevels() { return [1]; }
+if(document.querySelector("meta[name=easygame-target]")) {
+  document.querySelector("#star").onclick=async () => {
+    const levels = loadLevels();
+    counter.value = levels.join("");
+  };
+} else {
+  document.querySelector("#star").addEventListener("click",()=>{
+    localStorage.setItem("slot",localStorage.getItem("profile"));
+  });
+}`);
+  const config=path.join(input,"publish.config.json");
+  const cfg=JSON.parse(fs.readFileSync(config));
+  const value="private-profile-726";
+  cfg.adapt.seed={localStorage:{profile:value}};
+  cfg.adapt.replay[0].expectStorage=[{localStorage:"slot",value}];
+  fs.writeFileSync(config,JSON.stringify(cfg));
+  const before=inventory(input).sha;
+  const job=await build(input,["itch-io"],{...settings,format:"compact",mode:"repair"});
+  const [target]=job.targets;
+  assert.equal(job.baseline.status,"passed");
+  assert.equal(target.code,"STORAGE_ASSERTION_FAILED",JSON.stringify(target));
+  assert.deepEqual(target.attempts.map(a=>[a.operation,a.code]),[["await","STORAGE_ASSERTION_FAILED"]]);
+  assert.equal(requests.length,1);
+  assert.ok(!JSON.stringify(requests).includes(value));
+  assert.ok(!job.releaseId);
+  const root=process.env.EASYGAME_ADAPT_HOME;
+  const cache=path.join(root,"patches");
+  assert.deepEqual(fs.existsSync(cache)?fs.readdirSync(cache):[],[]);
+  const trace=JSON.parse(fs.readFileSync(path.join(root,"jobs",job.jobId,
+    "targets","itch-io","attempt-1","evidence","replay.json")));
+  assert.equal(trace.steps[0].actual,"1");
+  assert.deepEqual(trace.steps[0].observedStorage,[{localStorage:"slot",absent:true}]);
+  assert.equal(inventory(input).sha,before);
+});
+
 for(const producer of ["loadPalette()", "[0,1].map(loadPalette)", "[0,1].map(async i=>loadPalette(i))",
   "[loadPalette(0), loadPalette(1)]"])
 test(`a delayed rejection in ${producer} remains a failure and is never retried or sealed`,async t=>{

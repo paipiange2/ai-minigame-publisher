@@ -8,7 +8,7 @@ const fn=n=>["FunctionDeclaration","FunctionExpression","ArrowFunctionExpression
 
 // Match the actual failing property, not a similarly named expression on
 // another line. ASTs, scopes and source outside the excerpt stay local.
-export function typeContext({code,line,column,property,callerLine,callerColumn,first,last}) {
+export function typeContext({code,line,column,property,receiver:arrayReceiver,callerLine,callerColumn,first,last}) {
   let ast,manager;
   try {
     ast=require("acorn").parse(code,{ecmaVersion:"latest",sourceType:"module",ranges:true,locations:true});
@@ -41,6 +41,9 @@ export function typeContext({code,line,column,property,callerLine,callerColumn,f
        v.references.some(r=>r.isWrite() && !r.init) ||
        (single && v.references.filter(r=>r.isRead()).length!==1)) refuse();
     for(let s=ref.from;s && s.type!=="global";s=s.upper) if(s.dynamic) refuse();
+    if(arrayReceiver!==undefined) {
+      for(let s=v.scope.upper;s;s=s.upper) if(s.set.has(id.name)) refuse();
+    }
     const def=v.defs[0];
     if(!visible(def.node)) refuse();
     return def;
@@ -57,6 +60,7 @@ export function typeContext({code,line,column,property,callerLine,callerColumn,f
     const next=block.body[block.body.indexOf(statement)+1];
     if(!next || !["ExpressionStatement","VariableDeclaration","ReturnStatement"].includes(next.type) ||
        use.start<next.start || use.end>next.end) refuse();
+    return next;
   }
   function candidate(kind,node,at,insert) {
     if(node.loc.start.line!==node.loc.end.line || !visible(node)) refuse();
@@ -64,7 +68,7 @@ export function typeContext({code,line,column,property,callerLine,callerColumn,f
   }
   const caller=()=>refs.find(({identifier:n})=>n.loc.start.line===callerLine &&
     n.loc.start.column===callerColumn-1)?.identifier;
-  if (object.type==="Identifier" && ["classList","style","dataset","addEventListener"].includes(property)) {
+  if (arrayReceiver===undefined && object.type==="Identifier" && ["classList","style","dataset","addEventListener"].includes(property)) {
     const target=owner(fault),name=caller(),call=parents.get(name);
     if(target?.type!=="FunctionDeclaration" || target.params.length!==1 || target.params[0].type!=="Identifier" ||
        binding(object,false).name!==target.params[0] || call?.type!=="CallExpression" ||
@@ -72,10 +76,68 @@ export function typeContext({code,line,column,property,callerLine,callerColumn,f
        parents.get(call)?.type!=="ExpressionStatement" || code.slice(call.start,call.end)!==`${name.name}()`) refuse();
     return {kind:"element",line:call.loc.start.line,name:name.name};
   }
+  function resolvedArray(value) {
+    const directResolve=call=>call?.type==="CallExpression" && !call.optional && member(call.callee) &&
+      call.callee.object.type==="Identifier" && call.callee.object.name==="Promise" &&
+      call.callee.property.name==="resolve";
+    if(!directResolve(value) || value.arguments.length!==1 || value.arguments[0].type!=="ArrayExpression") refuse();
+    // Inspect the entire parsed script, including code outside the excerpt.
+    // The constructor must never escape or be accessed through a global alias.
+    if(manager.scopes.some(s=>s.set.has("Promise"))) refuse();
+    const indirect=new Set(["window","globalThis","global","self","parent","top","frames","opener","eval","Function"]);
+    for(const ref of refs) {
+      const id=ref.identifier;
+      if(!ref.resolved && indirect.has(id.name)) refuse();
+      if(id.name!=="Promise") continue;
+      const access=parents.get(id),call=parents.get(access);
+      if(ref.resolved || !ref.isReadOnly() || !directResolve(call) || call.callee!==access) refuse();
+    }
+    for(const [node,parent] of parents) {
+      if(node.type==="ThisExpression" && !owner(node)) refuse();
+      const key=node.type==="MemberExpression"?node.property:parent?.type==="ObjectPattern"?node.key:null;
+      if(!key) continue;
+      if(node.computed && key.type!=="Literal") refuse();
+      if(["Promise","defaultView","constructor"].includes(key.name??key.value)) refuse();
+    }
+  }
   function asyncLoader(id,consumer) {
     const loader=binding(id,false);
     const body=loader.type==="FunctionName"?loader.node:loader.parent?.kind==="const" && loader.node.init;
     if(!body?.async || body.generator || !fn(body) || body===consumer) refuse();
+    if(arrayReceiver===undefined) return;
+    if(loader.type!=="FunctionName" && (loader.node.id.type!=="Identifier" ||
+       loader.parent.declarations.length!==1 || loader.node.end>id.start)) refuse();
+    const block=body.body;
+    if(block.type==="ArrayExpression") return;
+    if(block.type!=="BlockStatement") return resolvedArray(block);
+    const lastStatement=block.body.at(-1);
+    if(lastStatement?.type!=="ReturnStatement") refuse();
+    const value=lastStatement.argument,prefix=block.body.slice(0,-1);
+    if(value?.type==="Identifier") {
+      // Only the return may read this binding. No suspension or other statement
+      // may separate the local array declaration from its return.
+      const decl=constant(value);
+      if(decl.init?.type!=="ArrayExpression" || parents.get(decl)!==prefix.pop()) refuse();
+    } else if(value?.type!=="ArrayExpression") {
+      // Only a direct, proven Promise.resolve(array) may follow return await.
+      resolvedArray(value?.type==="AwaitExpression" ? value.argument : value);
+    }
+    if(prefix.some(s=>s.type!=="ExpressionStatement" || s.expression.type!=="AwaitExpression")) refuse();
+  }
+  if(arrayReceiver!==undefined) {
+    const use=parents.get(fault),consumer=owner(fault);
+    if(!["map","join"].includes(property) || object.type!=="Identifier" || object.name!==arrayReceiver ||
+       use?.type!=="CallExpression" || use.callee!==fault || use.optional || !visible(use) ||
+       !consumer?.async || consumer.generator) refuse();
+    const decl=constant(object),call=decl.init;
+    if(owner(decl)!==consumer || call?.type!=="CallExpression" || call.optional ||
+       call.callee.type!=="Identifier") refuse();
+    const next=adjacent(decl,use);
+    for(let n=use;n!==next;n=parents.get(n)) {
+      if(["ConditionalExpression","LogicalExpression","ChainExpression","ClassExpression"].includes(n.type)) refuse();
+    }
+    asyncLoader(call.callee,consumer);
+    return candidate("await",decl,call.start,"await ");
   }
   if(member(object)) {
     const consumer=owner(fault);

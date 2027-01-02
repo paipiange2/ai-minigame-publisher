@@ -20,9 +20,25 @@ const groups=[
   ["parallel-layers",["bilibili-toy"],["awaitAll"]],
   ["late-paint",["youtube-playables"],["await"]]
 ];
-if(ai.cases.length===7) groups.push(
+if(ai.cases.length>=7) groups.push(
   ["inline-mapper",["crazygames"],["awaitAll"]],
   ["fan-out-painter",["telegram-miniapp"],["awaitAll","bind"]]
+);
+if(ai.cases.length>=9) groups.push(
+  ["pending-levels",["itch-io"],["await"]],
+  ["pending-route",["youtube-playables"],["await","bind"]]
+);
+if(ai.cases.length>=11) groups.push(
+  ["resolved-levels",["bilibili-toy"],["await"]],
+  ["resolved-route",["telegram-miniapp"],["await","bind"]]
+);
+if(ai.cases.length>=13) groups.push(
+  ["local-levels",["taptap-play"],["await"]],
+  ["local-route",["youtube-playables"],["await","bind"]]
+);
+if(ai.cases.length>=15) groups.push(
+  ["awaited-levels",["crazygames"],["await"]],
+  ["arrow-route",["telegram-miniapp"],["await","bind"]]
 );
 assert.equal(ai.cases.length,groups.length);
 assert.deepEqual(ai.rows.map(r=>r.name),groups.map(g=>g[0]));

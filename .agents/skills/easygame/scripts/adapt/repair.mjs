@@ -37,10 +37,18 @@ function failedStep(dir) {
 }
 
 function typeFault(message,frame) {
+  if (frame.callerFile) return;
+  const call=message.match(/(?:^|：)TypeError: ([a-zA-Z_$][\w$]{0,63})\.(map|join) is not a function$/);
+  if (call) return {file:frame.file,line:frame.line,column:frame.column,receiver:call[1],property:call[2]};
   const property=message.match(/TypeError: Cannot read properties of undefined \(reading '([a-zA-Z_$][\w$]{0,63})'\)$/)?.[1];
-  if (!property || frame.callerFile) return;
+  if (!property) return;
   return {file:frame.file,line:frame.line,column:frame.column,property,
     callerLine:frame.callerLine,callerColumn:frame.callerColumn};
+}
+
+function typeDetail({receiver,property}) {
+  if (receiver) return `${receiver}.${property} is not a function`;
+  if (property) return `Cannot read properties of undefined (reading '${property}')`;
 }
 
 function nextFault(err,input,dest,location,edits,scope,previousStep) {
@@ -144,7 +152,7 @@ export async function attemptTarget({job,t,out,input,checkCancel,settings,valida
     } else if (location && settings.format==="compact" && errorType==="TypeError") {
       location=typeFault(original.message,frame);
       if (!location) fail("NO_SAFE_CONTEXT","无法安全定位此类型错误");
-      detail=`Cannot read properties of undefined (reading '${location.property}')`;
+      detail=typeDetail(location);
     }
     let sources=excerpts(input,ai.files,location,settings.format==="compact");
     const initial=sources[0];
@@ -221,7 +229,7 @@ export async function attemptTarget({job,t,out,input,checkCancel,settings,valida
             previousStep=next.step;
             location=next.target;
             errorType=location.missing?"ReferenceError":"TypeError";
-            detail=location.property?`Cannot read properties of undefined (reading '${location.property}')`:undefined;
+            detail=typeDetail(location);
             sources=[next.source];
             continue;
           }

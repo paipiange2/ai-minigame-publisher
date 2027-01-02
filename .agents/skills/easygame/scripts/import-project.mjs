@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { extractZipSafe, inspectProject, loadProjectConfig } from "./publish.mjs";
 import { diagnoseProject } from "./project-doctor.mjs";
 
@@ -220,4 +221,157 @@ export function importZipFile(zipFilePath, options = {}) {
     zipBuffer,
     fileName: path.basename(absZip)
   });
+}
+
+export function validateGitRepoUrl(rawUrl, { allowLocalFile = false } = {}) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed || trimmed.startsWith("-") || /[\s\0]/.test(trimmed)) {
+    throw fail("INVALID_GIT_URL", "无效的 Git 仓库地址");
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw fail("INVALID_GIT_URL", `无法解析的 Git 仓库地址：${trimmed}`);
+  }
+  const allowedProto = parsed.protocol === "https:" || (allowLocalFile && parsed.protocol === "file:");
+  if (!allowedProto) {
+    throw fail("INVALID_GIT_URL", "安全限制：仅支持 https:// 开头的 Git 仓库地址");
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw fail("INVALID_GIT_URL", "Git 仓库地址不能包含内嵌凭证、查询参数或锚点");
+  }
+  if (parsed.protocol === "https:" && !parsed.hostname) {
+    throw fail("INVALID_GIT_URL", "Git 仓库地址缺少有效域名");
+  }
+  const repoSegment = parsed.pathname.replace(/\/+$/, "").split("/").filter(Boolean).at(-1) || "";
+  const defaultName = repoSegment.replace(/\.git$/i, "");
+  return { url: parsed.href, defaultName };
+}
+
+function validateGitRef(ref) {
+  if (ref === undefined || ref === null || String(ref).trim() === "") return null;
+  const s = String(ref).trim();
+  if (s.startsWith("-") || s.includes("..") || /[\s~^:?*[\]\\\0]/.test(s) || s.length > 120) {
+    throw fail("INVALID_GIT_REF", `无效的分支或标签名：${s}`);
+  }
+  return s;
+}
+
+export function importGitRepo({
+  repoUrl,
+  workspaceDir,
+  projectName,
+  branch,
+  subdir,
+  overwrite = false,
+  allowLocalFile = false,
+  limits = {},
+  timeoutMs = 90_000
+} = {}) {
+  if (!workspaceDir || !fs.existsSync(workspaceDir) || !fs.statSync(workspaceDir).isDirectory()) {
+    throw fail("INVALID_WORKSPACE", `工作区目录不存在：${workspaceDir || "(空)"}`);
+  }
+  const { url, defaultName } = validateGitRepoUrl(repoUrl, { allowLocalFile });
+  const safeRef = validateGitRef(branch);
+  const absWorkspace = fs.realpathSync(workspaceDir);
+  const folderName = sanitizeProjectFolderName(projectName || defaultName || "git-game");
+  const targetDir = path.resolve(absWorkspace, folderName);
+  const rel = path.relative(absWorkspace, targetDir);
+  if (path.isAbsolute(rel) || rel === ".." || rel.startsWith(`..${path.sep}`)) {
+    throw fail("OUTSIDE_WORKSPACE", "导入路径超出当前工作区目录");
+  }
+  if (fs.existsSync(targetDir) && !overwrite) {
+    throw fail("PROJECT_EXISTS", `工作区内已存在同名项目「${folderName}」，请更换名称或显式允许覆盖`);
+  }
+
+  const maxUnpackedBytes = limits.maxUnpackedBytes ?? MAX_IMPORT_UNPACKED_BYTES;
+  const maxFiles = limits.maxFiles ?? MAX_IMPORT_FILE_COUNT;
+  const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "eg-import-git-"));
+  const emptyHooksDir = path.join(stageRoot, "no-hooks");
+  const cloneDir = path.join(stageRoot, "repo");
+  fs.mkdirSync(emptyHooksDir, { recursive: true });
+
+  try {
+    const args = [
+      "-c", `core.hooksPath=${emptyHooksDir}`,
+      "-c", "core.symlinks=false",
+      "-c", "submodule.recurse=false",
+      "-c", "credential.interactive=never",
+      ...(allowLocalFile ? ["-c", "protocol.file.allow=always"] : []),
+      "clone",
+      "--depth=1",
+      "--single-branch",
+      "--no-tags"
+    ];
+    if (safeRef) args.push("--branch", safeRef);
+    args.push("--", url, cloneDir);
+
+    const res = spawnSync("git", args, {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+    });
+    if (res.error) {
+      if (res.error.code === "ENOENT") throw fail("GIT_NOT_FOUND", "未检测到 git 命令，请先安装 Git");
+      throw fail("GIT_CLONE_FAILED", `Git 克隆失败：${res.error.message}`);
+    }
+    if (res.status !== 0) {
+      const detail = (res.stderr || res.stdout || "").trim().split(/\r?\n/).slice(-3).join(" ");
+      throw fail("GIT_CLONE_FAILED", `Git 克隆失败（exit ${res.status}）：${detail || "请检查仓库地址或网络"}`);
+    }
+
+    // Strip .git metadata immediately so untrusted repo config/hooks can never persist
+    fs.rmSync(path.join(cloneDir, ".git"), { recursive: true, force: true });
+
+    let sourceDir = cloneDir;
+    if (subdir && String(subdir).trim()) {
+      const cleanSub = String(subdir).trim().replaceAll("\\", "/").replace(/^\/+/, "");
+      const subAbs = path.resolve(cloneDir, cleanSub);
+      const subRel = path.relative(cloneDir, subAbs);
+      if (path.isAbsolute(subRel) || subRel === ".." || subRel.startsWith(`..${path.sep}`)) {
+        throw fail("INVALID_SUBDIR", `子目录超出仓库根目录：${subdir}`);
+      }
+      if (!fs.existsSync(subAbs) || !fs.statSync(subAbs).isDirectory()) {
+        throw fail("SUBDIR_NOT_FOUND", `仓库中找不到子目录：${subdir}`);
+      }
+      sourceDir = subAbs;
+    }
+
+    const measured = measureDir(sourceDir, maxUnpackedBytes, maxFiles);
+    if (measured.fileCount === 0) {
+      throw fail("EMPTY_REPO", "仓库目录中未包含有效文件");
+    }
+
+    const { effectiveDir, unwrappedLevels } = unwrapSingleContainerDir(sourceDir);
+    if (fs.existsSync(targetDir) && overwrite) {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+    }
+    moveDirSafe(effectiveDir, targetDir);
+
+    const { data: cfg } = loadProjectConfig(targetDir);
+    const inspection = inspectProject(targetDir, cfg);
+    const doctor = diagnoseProject({ projectDir: targetDir });
+
+    return {
+      ok: true,
+      sourceType: "git",
+      repoUrl: url,
+      branch: safeRef || null,
+      projectName: folderName,
+      projectDir: targetDir,
+      unwrappedLevels,
+      fileCount: measured.fileCount,
+      totalBytes: measured.totalBytes,
+      detectedKind: inspection.detectedKind,
+      title: cfg.title || inspection.inferredTitle || folderName,
+      entryFile: inspection.entryFile,
+      webRoot: path.relative(targetDir, inspection.webRoot || targetDir).replaceAll("\\", "/") || ".",
+      doctorSummary: doctor.summary
+    };
+  } finally {
+    fs.rmSync(stageRoot, { recursive: true, force: true });
+  }
 }

@@ -19,6 +19,14 @@ const REPO = path.resolve(__dirname, "..");
 const DEMO = path.join(REPO, "examples", "demo-h5");
 const SLIME_ZH = path.join(REPO, "examples", "slime-swell-zh");
 
+const sharedBrowser = await openBrowser();
+test.after(async () => sharedBrowser?.close());
+const browserTest = (name, run) => test(name, async t => {
+  if (sharedBrowser) return run(t);
+  assert.notEqual(process.env.EASYGAME_REQUIRE_BROWSER, "1", "Install playwright-core and Chromium");
+  t.skip("Optional playwright-core or Chromium missing");
+});
+
 function withTempHome(fn) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "eg-xhs-test-"));
   const prevHome = process.env.EASYGAME_ADAPT_HOME;
@@ -70,7 +78,7 @@ test("xhsPlan blocks iframe, base href, javascript URI, wasm, eval, external scr
   assert.ok(plan(wxDir, ["xiaohongshu-widget"]).report.targets[0].blockers.includes("H5_ENTRY_REQUIRED"));
 }));
 
-test("demo-h5 (23s) migrates to xiaohongshu-widget, passes strict-CSP Chromium replay, project-doctor, and frozen verifyRelease", () => withTempHome(async (tmp) => {
+browserTest("demo-h5 (23s) migrates to xiaohongshu-widget, passes strict-CSP Chromium replay, project-doctor, and frozen verifyRelease", () => withTempHome(async (tmp) => {
   const proj = path.join(tmp, "demo-copy");
   fs.cpSync(DEMO, proj, { recursive: true });
   const htmlPath = path.join(proj, "index.html");
@@ -106,7 +114,7 @@ test("demo-h5 (23s) migrates to xiaohongshu-widget, passes strict-CSP Chromium r
   assert.equal(verified.targets[0].checks.browser.cspEnforced, true);
 }));
 
-test("examples/slime-swell-zh (multi-file ESM OpenGame) flips from blocked to pass on xiaohongshu-widget under strict offline CSP", () => withTempHome(async () => {
+browserTest("examples/slime-swell-zh (multi-file ESM OpenGame) flips from blocked to pass on xiaohongshu-widget under strict offline CSP", () => withTempHome(async () => {
   const beforeDoc = diagnoseProject({ projectDir: SLIME_ZH });
   assert.equal(beforeDoc.platforms.find(p => p.id === "xiaohongshu-widget").status, "blocked");
 
@@ -133,7 +141,7 @@ test("examples/slime-swell-zh (multi-file ESM OpenGame) flips from blocked to pa
   assert.equal(verified.targets[0].checks.browser.status, "passed");
 }));
 
-test("nested ESM graph, inline onclick=, custom CSP meta, and build junk are all converted and pass strict CSP replay", () => withTempHome(async (tmp) => {
+browserTest("nested ESM graph, inline onclick=, custom CSP meta, and build junk are all converted and pass strict CSP replay", () => withTempHome(async (tmp) => {
   const proj = path.join(tmp, "esm-events");
   fs.mkdirSync(path.join(proj, "src", "sub"), { recursive: true });
   fs.mkdirSync(path.join(proj, "assets"), { recursive: true });
@@ -199,7 +207,7 @@ window.hitBtn = function () {
   assert.doesNotThrow(() => checkAssets(rootAbsWork));
 }));
 
-test("strict offline CSP container actively rejects un-externalized inline script with XHS_CSP_VIOLATION", () => withTempHome(async (tmp) => {
+browserTest("strict offline CSP container actively rejects un-externalized inline script with XHS_CSP_VIOLATION", () => withTempHome(async (tmp) => {
   const dirty = path.join(tmp, "dirty-inline");
   fs.mkdirSync(dirty, { recursive: true });
   fs.writeFileSync(path.join(dirty, "index.html"), `<!doctype html>
@@ -208,13 +216,8 @@ test("strict offline CSP container actively rejects un-externalized inline scrip
   <script>document.getElementById("s").textContent = "1";</script>
 </body></html>`, "utf8");
 
-  const browser = await openBrowser();
-  try {
-    await assert.rejects(
-      () => replay(browser, dirty, {}, path.join(tmp, "ev"), "xiaohongshu-widget"),
-      err => err.code === "XHS_CSP_VIOLATION"
-    );
-  } finally {
-    await browser.close();
-  }
+  await assert.rejects(
+    () => replay(sharedBrowser, dirty, {}, path.join(tmp, "ev"), "xiaohongshu-widget"),
+    err => err.code === "XHS_CSP_VIOLATION"
+  );
 }));

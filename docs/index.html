@@ -142,11 +142,11 @@
   </div>
 
   <div style="margin-top:14px;padding:10px 14px;border-radius:10px;border:1px solid rgba(52,211,153,.35);background:rgba(52,211,153,.08);font-size:13px;color:#d1fae5;" id="renameNotice">
-    📢 <strong>版本公告：</strong>项目自 v2.2.0 起由 <code>ai-minigame-publisher</code> 更名并统一为 <strong><code>easygame</code></strong>，当前最新 <strong>v3.5.0</strong>（11 端适配含抖音/微信/小红书 · 安全 ZIP 导入 · 只读代码体检）；历史版本记录均完整保留，老用户重新安装会自动迁移旧目录与本地 Key。
+    📢 <strong>版本公告：</strong>项目自 v2.2.0 起由 <code>ai-minigame-publisher</code> 更名并统一为 <strong><code>easygame</code></strong>，当前最新 <strong>v3.7.0</strong>（Git/ZIP 安全导入 · doctor --fix/--rollback 备份回滚 · 多文件可控语义迁移与缓存 · 11 端适配）；历史版本记录均完整保留，老用户重新安装会自动迁移旧目录与本地 Key。
   </div>
 
   <section class="hero">
-    <span class="hero-tag" id="heroTag">拍片哥EasyGame v3.3 · 素材与体检 · 发布任务中心 · 环境自检 · 18 平台一键发布</span>
+    <span class="hero-tag" id="heroTag">拍片哥EasyGame v3.7 · 11 端 V3 适配 · 一键修 P0 与回滚 · 18 平台一键发布</span>
     <h1 id="heroTitle">小白也能用：选 400+ 模板、素材与体检、一键发 18 平台</h1>
     <p class="lead" id="heroLead">
       双击 start-studio.bat 或发一句话给 AI Agent 即可打开本地可视化工作台：内置 36 个 OpenGame 精选模板 + 动态拉取 400+ 全部目录，可视化扫码登录与填 Key、可视化配置并测试 AI 模型（不配 AI 也能用），体检 18 个平台、生成六语文案与配图/试玩录屏，勾选或全选一键发布。
@@ -409,11 +409,11 @@ function renderOutputs() {
 function applyLang() {
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   document.getElementById("renameNotice").innerHTML = lang === "zh"
-    ? "📢 <strong>版本公告：</strong>项目自 v2.2.0 起由 <code>ai-minigame-publisher</code> 更名并统一为 <strong><code>easygame</code></strong>，当前最新 <strong>v3.5.0</strong>（11 端适配含抖音/微信/小红书 · 安全 ZIP 导入 · 只读代码体检）；历史版本记录均完整保留，老用户重新安装会自动迁移旧目录与本地 Key。"
-    : "📢 <strong>Version Notice:</strong> Renamed from <code>ai-minigame-publisher</code> to <code>easygame</code> at v2.2.0; latest is <strong>v3.5.0</strong> (11-Target Adaptation incl. Douyin/WeChat/Xiaohongshu, Safe ZIP Import, Read-Only Project Doctor). All history is preserved and re-installing migrates legacy folders &amp; local credentials.";
+    ? "📢 <strong>版本公告：</strong>项目自 v2.2.0 起由 <code>ai-minigame-publisher</code> 更名并统一为 <strong><code>easygame</code></strong>，当前最新 <strong>v3.7.0</strong>（Git/ZIP 安全导入 · doctor --fix/--rollback 备份回滚 · 多文件可控语义迁移与缓存 · 11 端适配）；历史版本记录均完整保留，老用户重新安装会自动迁移旧目录与本地 Key。"
+    : "📢 <strong>Version Notice:</strong> Renamed from <code>ai-minigame-publisher</code> to <code>easygame</code> at v2.2.0; latest is <strong>v3.7.0</strong> (Safe ZIP/Git Import, SHA-256 Backup &amp; Rollback doctor --fix, Multi-File Controlled AI Migration with Cache, 11-Target Adaptation). All history is preserved and re-installing migrates legacy folders &amp; local credentials.";
   document.getElementById("heroTag").textContent = lang === "zh"
-    ? "拍片哥EasyGame v3.3 · 素材与体检 · 发布任务中心 · 环境自检 · 18 平台一键发布"
-    : "EasyGame v3.3 · Media & Preflight · Publish Task Center · Environment Check · 18 Platforms";
+    ? "拍片哥EasyGame v3.7 · 11 端 V3 适配 · 一键修 P0 与回滚 · 18 平台一键发布"
+    : "EasyGame v3.7 · 11-Target V3 Adaptation · Backup-Protected Doctor Fix & Rollback · 18 Platforms";
   document.getElementById("heroTitle").textContent = lang === "zh"
     ? "小白也能用：选 400+ 模板、素材与体检、一键发 18 平台"
     : "Beginner-Friendly Studio: 400+ Templates, Media & Preflight, 18-Platform Publish";

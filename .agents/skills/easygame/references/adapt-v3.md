@@ -324,7 +324,10 @@ node "$scripts/adapt.mjs" build $game --platforms youtube-playables --ai migrate
 
 - **`taptap-maker`**：按需 opt-in 独立目标，使用 `archiveRoot: "."` 与独立校验摘要，绝不继承 `taptap-play`（`archiveRoot: "game"`）的打包产物或验证结论；本地通过后记为 `candidate`（`independentFromPlay: true`），需使用 `taptap-cli upload-mini-app-package` 独立上传与提审。
 - **`google-playground`**：按需 opt-in 独立目标，在无网沙箱 `<iframe>` 容器（`environment: "google-playground-iframe"`）中执行完整交互与双视口回放；本地通过后记为 `candidate`，待上传 Google Playground / AI Studio 或 Cloud Run 验证。
-- **安全 ZIP 工程导入**：支持 `node publish.mjs import <game.zip> [--workspace <dir>] [--name <folder>] [--overwrite]` 与 Studio 第 1 步「📦 导入 ZIP」，自动拦截 ZIP Slip、符号链接与体积炸弹并剥离多余外层目录。
+- **安全 ZIP / Git 工程导入**：支持 `node publish.mjs import <game.zip>`、`node publish.mjs import-git <https://...>`（禁用 git hooks 与符号链接并清除 `.git`）及 Studio 第 1 步一键导入。
+- **确定性一键修 P0 与 SHA-256 校验回滚（`doctor --fix` / `--rollback`）**：运行 `node publish.mjs doctor --project <dir> --fix` 预览可无损修复的根绝对路径、路径大小写、自定义 CSP `<meta>`、自引用 `<base href>`、空 `javascript:void(0)` 链接、`dist/` 缺失 `entryDir` 与抖音横屏按钮冲突；追加 `--apply` 或在 Studio 确认后先写入 `.easygame-doctor-backup/`（含 SHA-256 清单）再修改，随时可用 `--backups` / `--rollback [backupId]` 或 Studio「↩ 回滚修复」先校验摘要再精确回滚。
+- **可控多文件 Canvas 2D 语义迁移与验证缓存（`--ai migrate --allow-source`）**：当普通单文件或多文件相对 ESM 的 DOM+Canvas 2D 游戏因未拆离页面逻辑被微信/抖音阻断时，计划阶段预先披露全部可发送的相对导入脚本，在明确授权与预算内自动提取 `createGame(host)` 到隔离构建目录（原工程只读），强制拦截残留 DOM/`window.location`/`innerHTML`/`eval`/`fetch`/`Worker`/`WebAssembly`/动态 `import()` 并必须通过真实微信 VM 模拟或抖音官方 CLI 双 DPR 验收才封存与缓存；命中缓存时零模型调用但始终重新执行静态与运行时复验，冻结包 `verify` 零模型调用。
+- **安全缓存与产物垃圾回收（`adapt.mjs gc`）**：运行 `node "$scripts/adapt.mjs" gc [--keep-releases 10] [--max-age-days 7] [--clear-cache] [--apply] --json`（默认只读干跑），自动跳过运行中任务、发布提交台账（`submissions/`）及保留冻结版本关联的任务与快照，安全清理孤儿暂存与过期缓存。
 
 ## 核对冻结版本
 

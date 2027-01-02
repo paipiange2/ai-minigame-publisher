@@ -2,7 +2,7 @@
 
 **简体中文** | [English](./README.en.md) | [在线预览 / 平台选择器](https://paipiange2.github.io/easygame/) | [更名与更新日志](./CHANGELOG.md) | [Linux.do](https://linux.do/t/topic/3433653)
 
-**V3.5.0** · [素材与体检](.agents/skills/easygame/references/studio-v33.md) · [发布任务中心与环境自检](.agents/skills/easygame/references/studio-v32.md) · [11 端适配、抖音/微信/小红书专用迁移与安全 ZIP 导入](.agents/skills/easygame/references/adapt-v3.md) · [兼容性实测](docs/easygame-compatibility.md)。18 个发布入口、只读代码适配体检（`doctor --project`）与多端代码适配是不同能力。
+**V3.7.0** · [素材与体检](.agents/skills/easygame/references/studio-v33.md) · [发布任务中心与环境自检](.agents/skills/easygame/references/studio-v32.md) · [11 端适配、可控语义迁移与安全 ZIP/Git 导入](.agents/skills/easygame/references/adapt-v3.md) · [兼容性实测](docs/easygame-compatibility.md)。18 个发布入口、代码体检/一键修复与回滚（`doctor --project --fix / --rollback`）与多端代码适配是不同能力。
 
 进入第 3 步点「环境自检」，选择平台后先上传预览。任务中心显示实时进度、最近 30 次记录与仅重试失败平台的入口。小红书需扫码体验并确认当前包；程序不会自动重试回执不明或已有部分远端成果的任务。
 
@@ -13,7 +13,7 @@
 
 > **📢 更名说明（最新官方版本为 `拍片哥EasyGame` / `easygame`）**：本项目自 **v2.2.0** 起由原名 `ai-minigame-publisher` 正式更名为 **`拍片哥EasyGame`（仓库与 Skill 名 `easygame`）**，全部历史 Release（v1.0.0 ～ v2.1.0）与提交记录均完整保留（详见 [CHANGELOG.md](./CHANGELOG.md)）。老用户之前安装的旧版可继续使用；重新运行一键安装脚本会自动升级为 `easygame`、清理旧 Skill 目录，并自动继承原 `~/.ai-minigame-publisher/` 里的 AI Key 与平台凭证。
 
-装完这个 Skill，就能让你的 AI Agent（Antigravity、Claude Code、Codex、Cursor 等）**一键发布**或**按需勾选发布** AI 小游戏到 **18 个国内外主流平台**，并自带 **v3.5 本地可视化工作台（`publish.mjs studio`）**：打开即可秒逛 **36 个精选 OpenGame 热门模板**并动态拉取全部 **400+ OpenGame 模板目录**，**不配置大模型也能零代码改皮试玩 + 勾选/全选一键上架**；若配置了任意 OpenAI 兼容大模型，还支持一句话二创改玩法。
+装完这个 Skill，就能让你的 AI Agent（Antigravity、Claude Code、Codex、Cursor 等）**一键发布**或**按需勾选发布** AI 小游戏到 **18 个国内外主流平台**，并自带 **v3.7 本地可视化工作台（`publish.mjs studio`）**：打开即可秒逛 **36 个精选 OpenGame 热门模板**并动态拉取全部 **400+ OpenGame 模板目录**，**不配置大模型也能零代码改皮试玩 + 勾选/全选一键上架**；若配置了任意 OpenAI 兼容大模型，还支持一句话二创改玩法。
 
 ---
 

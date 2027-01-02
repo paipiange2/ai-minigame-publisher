@@ -10,6 +10,23 @@
 
 ---
 
+## v3.7.0 · `doctor --rollback` SHA-256 校验回滚、多文件受控语义迁移与迁移复验缓存
+
+- **带 SHA-256 校验的一键回滚（`doctor --rollback` + Studio「↩ 回滚修复」）**：扩展 `project-doctor-fix.mjs`，新增 `listDoctorBackups` 与 `rollbackDoctorFixes`；回滚前先逐文件核验 `.easygame-doctor-backup/<id>/backup-manifest.json` 内的 SHA-256 摘要，任一备份文件缺失或被篡改立即中止并保持原工程不动；支持精确恢复原文件并清理修复时新建的 `publish.config.json`。接入 CLI `publish.mjs doctor --project <dir> --backups / --rollback [backupId]` 与 Studio `GET /api/doctor/backups`、`POST /api/doctor/rollback` 及第 2 步「↩ 回滚修复」按钮。
+- **扩展确定性 P0/工程修复覆盖**：`doctor --fix` 新增两项 100% 确定性安全修复——将空操作 `href="javascript:void(0)"` / `href="javascript:;"` 替换为 `href="#"`（消除 `XHS_JAVASCRIPT_URI` 阻断），以及为未配置 `entryDir` 的 `dist/index.html` 工程自动写入 `publish.config.json` 的 `"entryDir": "dist"`（消除 `ENTRY_SUBDIR_UNCONFIGURED` 并支持一键回滚删除）。
+- **可控多文件语义迁移、授权范围闭包与验证缓存（§8.3）**：
+  - 面向微信小游戏 / 抖音小站启用 `aiMode=migrate` 时，`sourceScope` 预先遍历入口脚本的本地相对 ESM 导入（上限 6 文件 / 24 KiB，复用敏感字段与黑名单过滤），在授权确认前完整披露将发送的全部文件；运行时 `collectSafeMigrationSources` 默认严格只读已授权列表，杜绝隐式读取未披露文件（普通 H5 目标继续保持最小单入口范围）。
+  - 新增已验证迁移缓存（`store()/cache/migrate/`）：相同输入命中缓存时零模型调用，但**始终**重新执行静态安全扫描与完整微信无 DOM VM / 抖音官方 CLI 确定性校验。
+  - 加固 `validateMigratedModuleCode` 静态拦截，追加阻断 `globalThis.document`、`window.location/open/top/parent`、`innerHTML/outerHTML/insertAdjacentHTML`、动态 `import()`、`importScripts`、`new Worker` 与 `WebAssembly`。
+  - 更新 Studio「多平台适配 · 11 端验收」面板文案与 `AI 语义迁移就绪` 状态提示，并同步将 `doctor --fix` 干跑与新控件纳入 `scripts/check-install.mjs` 独立安装验收。
+- **安全适配存储垃圾回收（§9.3，`adapt.mjs gc` + Studio `POST /api/adapt/gc`）**：新增 `adapt/gc.mjs`（`pruneAdaptStore`），默认只读干跑估算可回收空间；严格钉住运行中/排队任务、发布提交台账（`submissions/`）、每项目最近保留的冻结版本及其关联任务/快照与防重放目录，安全回收孤儿暂存、过期未引用任务/快照与可选缓存，保证保留的冻结版本在回收后依然通过 `verifyRelease`。
+
+## v3.6.0 · Git 安全导入、doctor --fix 自动修复与可控语义迁移 aiMode=migrate
+
+- **Git 仓库安全浅克隆导入（CLI + Studio）**：新增 `publish.mjs import-git <https://...>` 与 Studio 第 1 步「🔗 导入 Git」（`POST /api/projects/import-git`）；强制 `https://` 且禁内嵌凭证与参数注入，克隆时禁用 `core.hooksPath`、符号链接与子模块递归，克隆后立即移除 `.git` 元数据，支持 `--branch` / `--subdir` 并执行自动体积上限校验、工程识别与只读体检。
+- **确定性备份保护修复（`doctor --fix` + Studio「🛠 一键修 P0」）**：新增 `project-doctor-fix.mjs`、`publish.mjs doctor --project <dir> --fix [--apply]` 与 `POST /api/doctor/fix`。默认干跑预览精确 diff，确认写入前自动备份原文件与 SHA-256 清单至 `.easygame-doctor-backup/`（已加入 `DEFAULT_EXCLUDES` 永不混入发布包），支持无损修复 HTML/CSS 根绝对路径、本地路径大小写不匹配、自定义 CSP `<meta>`、自引用 `<base href>` 与抖音横屏 Feed 主按钮冲突。
+- **可控 Canvas 2D 语义迁移（`aiMode=migrate`）**：新增 `adapt/migrate-canvas2d.mjs`，在用户显式开启 `--ai migrate --allow-source` 且仅因单文件未拆离 DOM+Canvas 逻辑被微信/抖音阻断时，于受控预算和敏感字段过滤下将原玩法提取为无浏览器 DOM 依赖的 `createGame(host)` 模块；严禁修改原工程源码，静态拦截残留 DOM/`eval`/`fetch` 并支持带报错反馈的有限次重试，生成物必须通过真实微信 VM 运行时模拟或抖音官方 CLI 双 DPR 验收才可封存，冻结复验零模型调用。
+
 ## v3.5.0 · 小红书严格 CSP 迁移、安全 ZIP 导入与 11 端 V3 适配
 
 - **安全 ZIP 工程导入（CLI + Studio）**：新增 `publish.mjs import <game.zip>` 与 Studio 第 1 步「📦 导入 ZIP」按钮（`POST /api/projects/import-zip`），解压前预扫 Central Directory 拦截 ZIP Slip、符号链接、超限文件数与体积炸弹（50 MiB 归档 / 100 MiB 解压 / 5,000 文件上限），自动剥离多余嵌套壳目录，导入后立即执行工程识别与只读代码适配体检。

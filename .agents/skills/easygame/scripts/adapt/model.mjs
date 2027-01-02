@@ -45,7 +45,23 @@ function scriptFile(ref) {
   catch { return undefined; }
 }
 
-export function sourceScope(src) {
+const denyScript = /(?:^|[/. _-])(?:sdk|vendor|analytics|auth|config|min|lib|credentials|secrets?|test|verify|validate|platforms?)(?:[/. _-]|$)/i;
+const relImportRe = /(?:import\s+(?:[\s\S]*?\s+from\s+)?|export\s+[\s\S]*?\s+from\s+)["'](\.[^"']+)["']/g;
+
+function resolveLocalImport(localFiles, fromRel, spec) {
+  const clean = String(spec || "").split(/[?#]/)[0];
+  if (!clean.startsWith(".")) return null;
+  const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), clean));
+  const candidates = /\.m?js$/i.test(base) ? [base] : [base + ".js", base + ".mjs", path.posix.join(base, "index.js")];
+  for (const rel of candidates) {
+    if (!rel.startsWith("..") && !path.posix.isAbsolute(rel) && localFiles.has(rel) && !denyScript.test(rel)) {
+      return rel;
+    }
+  }
+  return null;
+}
+
+export function sourceScope(src, includeImports = false) {
   const html=fs.readFileSync(path.join(src.web,"index.html"),"utf8");
   const scripts=htmlScripts(html);
   const entries=new Set();
@@ -55,10 +71,35 @@ export function sourceScope(src) {
     if (ref) entries.add(ref);
     else if (!scriptSrc(attrs) && code.trim()) entries.add("index.html");
   }
-  return src.tree.files.filter(([name])=>entries.has(name)&&
+  const base = src.tree.files.filter(([name])=>entries.has(name)&&
     (name==="index.html"||/\.m?js$/i.test(name)) &&
-    !/(?:^|[/. _-])(?:sdk|vendor|analytics|auth|config|min|lib|credentials|secrets?|test|verify|validate|platforms?)(?:[/. _-]|$)/i.test(name))
+    !denyScript.test(name))
     .map(([name])=>name).slice(0,4);
+  if (!includeImports) return base;
+
+  const localFiles = new Set(src.tree.files.map(([name]) => name));
+  const out = [];
+  const seen = new Set();
+  const queue = [...base];
+  while (queue.length && out.length < 6) {
+    const rel = queue.shift();
+    if (!rel || seen.has(rel)) continue;
+    seen.add(rel);
+    out.push(rel);
+    if (!/\.m?js$/i.test(rel)) continue;
+    try {
+      const abs = inside(src.web, rel);
+      if (fs.statSync(abs).size > 256 * 1024) continue;
+      const code = fs.readFileSync(abs, "utf8");
+      relImportRe.lastIndex = 0;
+      let m;
+      while ((m = relImportRe.exec(code)) !== null) {
+        const dep = resolveLocalImport(localFiles, rel, m[1]);
+        if (dep && !seen.has(dep)) queue.push(dep);
+      }
+    } catch { /* ignore unreadable */ }
+  }
+  return out;
 }
 
 // Reporting hint only: a matching local script and API usage are both

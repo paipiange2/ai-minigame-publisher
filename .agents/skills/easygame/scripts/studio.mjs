@@ -23,7 +23,8 @@ import { createPublishJobs, xhsPreview } from './publish-jobs.mjs';
 import { VERSION, repairEnvironment } from './publish-health.mjs';
 import { publishDigest, inspectProject, loadProjectConfig } from "./publish.mjs";
 import { diagnoseProject, buildDoctorFixPrompt } from "./project-doctor.mjs";
-import { importZipBuffer, MAX_ZIP_ARCHIVE_BYTES } from "./import-project.mjs";
+import { applyDoctorFixes, listDoctorBackups, rollbackDoctorFixes } from "./project-doctor-fix.mjs";
+import { importZipBuffer, importGitRepo, MAX_ZIP_ARCHIVE_BYTES } from "./import-project.mjs";
 import { createAdaptApi } from "./adapt/studio-api.mjs";
 import { prepareRelease } from "./adapt/release.mjs";
 import { validateDestinations } from "./adapt/delivery.mjs";
@@ -1434,6 +1435,23 @@ export function createStudioServer({
         return sendJson(res, 200, { ...imported, projects: listWorkspaceProjects(absWorkspace, credentialsPath) });
       }
 
+      if (req.method === "POST" && pathname === "/api/projects/import-git") {
+        if (jobs.busyAny || promoBusy.size) {
+          return sendJson(res, 409, { ok: false, error: "当前有任务进行中，请稍后再导入。" });
+        }
+        const body = JSON.parse((await readRequestBody(req, 32768)) || "{}");
+        const imported = importGitRepo({
+          repoUrl: body.repoUrl,
+          workspaceDir: absWorkspace,
+          branch: body.branch,
+          subdir: body.subdir,
+          projectName: body.projectName,
+          overwrite: body.overwrite === true,
+          allowLocalFile: process.env.EASYGAME_ALLOW_LOCAL_GIT === "1"
+        });
+        return sendJson(res, 200, { ...imported, projects: listWorkspaceProjects(absWorkspace, credentialsPath) });
+      }
+
       if (req.method === "GET" && pathname === "/api/project/inspect") {
         const name = reqUrl.searchParams.get("name") || "";
         const projDir = resolveProjectByName(absWorkspace, name);
@@ -1585,7 +1603,47 @@ export function createStudioServer({
         const report = diagnoseProject({ projectDir: projDir, platforms, registry });
         report.version = VERSION;
         const aiFixPrompt = buildDoctorFixPrompt(report);
-        return sendJson(res, 200, { ok: true, projectName, report, aiFixPrompt });
+        const backups = listDoctorBackups(projDir);
+        return sendJson(res, 200, { ok: true, projectName, report, aiFixPrompt, backups });
+      }
+
+      if (req.method === "GET" && pathname === "/api/doctor/backups") {
+        const projectName = reqUrl.searchParams.get("projectName") ?? reqUrl.searchParams.get("name") ?? "";
+        const projDir = resolveProjectByName(absWorkspace, projectName);
+        return sendJson(res, 200, { ok: true, projectName, backups: listDoctorBackups(projDir) });
+      }
+
+      if (req.method === "POST" && pathname === "/api/doctor/fix") {
+        const body = JSON.parse((await readRequestBody(req, 32768)) || "{}");
+        const projectName = String(body.projectName || body.name || "").trim();
+        const projDir = resolveProjectByName(absWorkspace, projectName);
+        if (jobs.busy(projDir) || promoBusy.has(projDir)) {
+          return sendJson(res, 409, { ok: false, error: "当前项目有任务进行中，请稍后再修复。" });
+        }
+        const registry = readJsonClean(PLATFORMS_PATH);
+        const platforms = Array.isArray(body.platforms) && body.platforms.length ? publishPlatforms(body.platforms) : registry.platforms;
+        const result = applyDoctorFixes({ projectDir: projDir, platforms, registry, apply: body.confirm === true });
+        if (result.applied) pendingSubmissions.clear();
+        return sendJson(res, 200, { ...result, projectName });
+      }
+
+      if (req.method === "POST" && pathname === "/api/doctor/rollback") {
+        const body = JSON.parse((await readRequestBody(req, 32768)) || "{}");
+        const projectName = String(body.projectName || body.name || "").trim();
+        const projDir = resolveProjectByName(absWorkspace, projectName);
+        if (jobs.busy(projDir) || promoBusy.has(projDir)) {
+          return sendJson(res, 409, { ok: false, error: "当前项目有任务进行中，请稍后再回滚。" });
+        }
+        const registry = readJsonClean(PLATFORMS_PATH);
+        const platforms = Array.isArray(body.platforms) && body.platforms.length ? publishPlatforms(body.platforms) : registry.platforms;
+        const result = rollbackDoctorFixes({
+          projectDir: projDir,
+          backupId: body.backupId || null,
+          platforms,
+          registry
+        });
+        pendingSubmissions.clear();
+        return sendJson(res, 200, { ...result, projectName });
       }
 
       if (req.method === 'POST' && pathname === '/api/environment/repair') {

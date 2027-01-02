@@ -6,20 +6,32 @@ import { build, runJob, resumeJob } from "./adapt/pipeline.mjs";
 import { fail } from "./adapt/snapshot.mjs";
 import { policy, settingsFromEnv, sourceScope } from "./adapt/model.mjs";
 import { verifyRelease } from "./adapt/release.mjs";
+import { pruneAdaptStore } from "./adapt/gc.mjs";
 
 async function main() {
   const {positionals:[command,input],values} = parseArgs({allowPositionals:true,options:{
     platforms:{type:"string"},json:{type:"boolean"},ai:{type:"string",default:"off"},
     "allow-source":{type:"boolean"},"max-calls":{type:"string"},"max-tokens":{type:"string"},
-    "max-attempts":{type:"string"},"timeout-ms":{type:"string"}
+    "max-attempts":{type:"string"},"timeout-ms":{type:"string"},
+    "keep-releases":{type:"string"},"max-age-days":{type:"string"},
+    "clear-cache":{type:"boolean"},apply:{type:"boolean"}
   }});
+  if (command==="gc") {
+    return pruneAdaptStore({
+      keepReleases: values["keep-releases"] !== undefined ? Number(values["keep-releases"]) : 10,
+      maxAgeDays: values["max-age-days"] !== undefined ? Number(values["max-age-days"]) : 7,
+      clearCache: Boolean(values["clear-cache"]),
+      apply: Boolean(values.apply)
+    });
+  }
   const ai=policy(values.ai,{calls:values["max-calls"],tokens:values["max-tokens"],
     attempts:values["max-attempts"],timeout:values["timeout-ms"]});
   const options={...ai,...settingsFromEnv(),authorized:values["allow-source"]};
   const selected=values.platforms?.split(",");
   if (command==="plan") {
     const {src,report}=plan(input,selected);
-    if (ai.mode!=="off") report.ai={...ai,files:sourceScope(src)};
+    const includeImports = ai.mode === "migrate" && report.targets.some(t => ["wechat-minigame", "douyin-xiaozhan"].includes(t.platformId));
+    if (ai.mode!=="off") report.ai={...ai,files:sourceScope(src, includeImports)};
     return report;
   }
   if (command==="build") return build(input,selected,options);
@@ -40,7 +52,7 @@ async function main() {
     if (plan(prev.project,prev.targets.map(t=>t.platformId)).report.planId!==prev.planId) fail("PLAN_STALE","原始工程已变化，请重新构建");
     return build(prev.project,targets,options);
   }
-  fail("USAGE","adapt.mjs plan|build <工程> [--platforms id,id] [--ai off|repair|migrate --allow-source] | status|cancel|retry|resume <jobId> | verify <releaseId>");
+  fail("USAGE","adapt.mjs plan|build <工程> [--platforms id,id] [--ai off|repair|migrate --allow-source] | status|cancel|retry|resume <jobId> | verify <releaseId> | gc [--keep-releases 10] [--max-age-days 7] [--clear-cache] [--apply]");
 }
 try {
   const result = await main();

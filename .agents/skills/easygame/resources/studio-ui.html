@@ -300,6 +300,7 @@
           <button class="btn sm" id="switchWorkspaceBtn">切换文件夹</button>
           <input type="file" id="importZipInput" accept=".zip,application/zip" class="hidden" />
           <button class="btn sm primary" id="importZipBtn">📦 导入 ZIP</button>
+          <button class="btn sm" id="importGitBtn">🔗 导入 Git</button>
           <button class="btn sm" id="refreshProjectsBtn">刷新</button>
         </div>
       </div>
@@ -367,14 +368,14 @@
         </div>
 
         <div class="panel stack hidden" id="adaptPanel">
-          <h3>多平台适配 · 六端验收</h3>
-          <div class="muted small">先验证原版，再分别构建和试玩。适配不会发布游戏或改写原文件。</div>
+          <h3>多平台适配 · 11 端验收</h3>
+          <div class="muted small">先验证原版，再分别构建和试玩（默认六端 H5 + 按需 5 端小游戏/沙箱）。适配不会发布游戏或改写原文件。</div>
           <div class="grid-2 small" id="adaptChoices"></div>
           <label class="field">改写方式
             <select class="input" id="adaptMode">
               <option value="off">本地规则 · 不发送源码</option>
               <option value="repair">AI 修复 · 仅处理可定位的运行错误</option>
-              <option value="migrate">AI 改写与修复 · 补齐平台就绪事件</option>
+              <option value="migrate">AI 语义迁移与修复 · 补齐就绪事件 / Canvas 2D 迁微信抖音</option>
             </select>
           </label>
           <div class="stack small hidden" id="adaptBudget">
@@ -454,6 +455,8 @@
             </div>
             <div class="row-start">
               <button class="btn sm" id="runProjectDoctorBtn">🔍 重新体检</button>
+              <button class="btn sm" id="fixProjectDoctorBtn">🛠 一键修 P0</button>
+              <button class="btn sm hidden" id="rollbackProjectDoctorBtn">↩ 回滚修复</button>
               <button class="btn sm" id="doctorSelectPassBtn">勾选可发布平台</button>
               <button class="btn sm" id="copyDoctorPromptBtn">📋 复制 AI 修复清单</button>
               <button class="btn sm primary" id="fillAiFromDoctorBtn">填入 AI 改游指令</button>
@@ -716,6 +719,7 @@ const STATE = {
   loginPollTimer: null,
   doctorReport: null,
   doctorAiPrompt: "",
+  doctorBackups: [],
   doctorFilter: "all"
 };
 
@@ -964,13 +968,17 @@ function setupAdapt(ids) {
 }
 function renderAdapt(job, release) {
   const operations = new Map([["await","等待加载完成"],["awaitAll","等待并发加载完成"],["bind","恢复方法绑定"],
-    ["binding","修正变量引用"],["element","补充页面元素"],["ready","补充就绪通知"]]);
+    ["binding","修正变量引用"],["element","补充页面元素"],["ready","补充就绪通知"],["migrate-canvas2d","语义迁移 Canvas 2D 模块"]]);
   const labels = {queued:"排队中",running:"适配中",completed:"全部完成",partial:"部分完成",failed:"失败",
-    cancelled:"已取消",blocked:"受阻",verified:"已验证",candidate:"候选 · 待验证",ready:"可构建",needs_input:"需补充",
+    cancelled:"已取消",blocked:"受阻",verified:"已验证",candidate:"候选 · 待验证",ready:"可构建",needs_input:"需补充",needs_ai:"AI 语义迁移就绪",
     interrupted:"已中断",recovering:"复核检查点",planned:"等待构建",transforming:"改写中",repairing:"AI 修复中",building:"打包中",validating:"验证中",sealing:"封存中"};
   const counts = {};
+  const isMigrateMode = adaptEl("adaptMode")?.value === "migrate";
   adaptEl("adaptResults").innerHTML = job.targets.map(t => {
-    const status = t.outcome === "pending" ? t.phase : t.outcome || t.readiness;
+    const canAutoMigrate = !job.jobId && isMigrateMode && Array.isArray(t.blockers) && t.blockers.length === 1 &&
+      ((t.platformId === "wechat-minigame" && t.blockers[0] === "WECHAT_MANUAL_MIGRATION_REQUIRED") ||
+       (t.platformId === "douyin-xiaozhan" && t.blockers[0] === "DOUYIN_MANUAL_MIGRATION_REQUIRED"));
+    const status = t.outcome === "pending" ? t.phase : (canAutoMigrate ? "needs_ai" : (t.outcome || t.readiness));
     const label = labels[status] || status;
     counts[label] = (counts[label] || 0) + 1;
     const artifact = release?.targets.find(a => a.platformId === t.platformId);
@@ -1275,9 +1283,12 @@ function renderProjectDoctor() {
 async function refreshProjectDoctor(projectName = STATE.activeProject) {
   const reqEpoch = ++doctorEpoch;
   const metaEl = document.getElementById("projectDoctorMeta");
+  const rollbackBtn = document.getElementById("rollbackProjectDoctorBtn");
   if (!projectName) {
     STATE.doctorReport = null;
     STATE.doctorAiPrompt = "";
+    STATE.doctorBackups = [];
+    if (rollbackBtn) rollbackBtn.classList.add("hidden");
     metaEl.textContent = "选择游戏后自动扫描静态兼容性，不修改工程、不依赖登录。";
     renderProjectDoctor();
     return;
@@ -1288,6 +1299,11 @@ async function refreshProjectDoctor(projectName = STATE.activeProject) {
     if (reqEpoch !== doctorEpoch || projectName !== STATE.activeProject) return;
     STATE.doctorReport = data.report;
     STATE.doctorAiPrompt = data.aiFixPrompt || "";
+    STATE.doctorBackups = data.backups || [];
+    if (rollbackBtn) {
+      rollbackBtn.classList.toggle("hidden", STATE.doctorBackups.length === 0);
+      if (STATE.doctorBackups.length > 0) rollbackBtn.title = `最近备份：${STATE.doctorBackups[0].id}`;
+    }
     renderProjectDoctor();
   } catch (err) {
     if (reqEpoch !== doctorEpoch) return;
@@ -1296,6 +1312,62 @@ async function refreshProjectDoctor(projectName = STATE.activeProject) {
 }
 
 document.getElementById("runProjectDoctorBtn").onclick = () => refreshProjectDoctor(STATE.activeProject);
+document.getElementById("fixProjectDoctorBtn").onclick = async () => {
+  const projectName = STATE.activeProject;
+  if (!projectName) return toast("请先选择游戏", true);
+  const btn = document.getElementById("fixProjectDoctorBtn");
+  btn.disabled = true;
+  try {
+    const preview = await api("/api/doctor/fix", {
+      method: "POST",
+      body: JSON.stringify({ projectName, confirm: false })
+    });
+    if (!preview.fixCount) return toast("当前没有可确定性自动修复的 P0 机械项。");
+    const summary = preview.fixes.slice(0, 8).map(f => `• [${f.ruleId}] ${f.file}: ${f.description}`).join("\n");
+    if (!confirm(`检测到 ${preview.fixCount} 处可安全修复项（将先自动备份至 .easygame-doctor-backup/）：\n\n${summary}\n\n确认写入修复吗？`)) return;
+    const applied = await api("/api/doctor/fix", {
+      method: "POST",
+      body: JSON.stringify({ projectName, confirm: true })
+    });
+    STATE.doctorReport = applied.report;
+    STATE.doctorAiPrompt = applied.aiFixPrompt || "";
+    STATE.doctorBackups = applied.backups || [];
+    const rollbackBtn = document.getElementById("rollbackProjectDoctorBtn");
+    if (rollbackBtn) rollbackBtn.classList.toggle("hidden", STATE.doctorBackups.length === 0);
+    renderProjectDoctor();
+    reloadPreviewFrame();
+    toast(`已修复 ${applied.fixCount} 处（备份：${applied.backupDir}）`);
+  } catch (err) {
+    toast("自动修复失败：" + err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+};
+document.getElementById("rollbackProjectDoctorBtn").onclick = async () => {
+  const projectName = STATE.activeProject;
+  if (!projectName) return toast("请先选择游戏", true);
+  const latest = STATE.doctorBackups?.[0];
+  if (!latest) return toast("当前项目暂无可回滚备份", true);
+  if (!confirm(`确认按 SHA-256 校验并回滚最近一次修复（${latest.id}，共 ${latest.fileCount} 个文件）吗？`)) return;
+  const btn = document.getElementById("rollbackProjectDoctorBtn");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/doctor/rollback", {
+      method: "POST",
+      body: JSON.stringify({ projectName, backupId: latest.id })
+    });
+    STATE.doctorReport = res.report;
+    STATE.doctorAiPrompt = res.aiFixPrompt || "";
+    STATE.doctorBackups = res.backups || [];
+    renderProjectDoctor();
+    reloadPreviewFrame();
+    toast(`已校验并回滚至修复前状态（恢复 ${res.filesRestored.length} 个文件）`);
+  } catch (err) {
+    toast("回滚失败：" + err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+};
 document.getElementById("projectDoctorFilters").querySelectorAll("[data-doc-filter]").forEach(btn => {
   btn.onclick = () => {
     STATE.doctorFilter = btn.dataset.docFilter;
@@ -2006,6 +2078,28 @@ document.getElementById("importZipInput").onchange = async (e) => {
   } finally {
     btn.disabled = false;
     btn.textContent = "📦 导入 ZIP";
+  }
+};
+document.getElementById("importGitBtn").onclick = async () => {
+  const repoUrl = prompt("请输入公开 Git 仓库地址（https://github.com/user/repo）：");
+  if (!repoUrl || !repoUrl.trim()) return;
+  const btn = document.getElementById("importGitBtn");
+  btn.disabled = true;
+  btn.textContent = "克隆中...";
+  try {
+    const data = await api("/api/projects/import-git", {
+      method: "POST",
+      body: JSON.stringify({ repoUrl: repoUrl.trim() })
+    });
+    STATE.projects = data.projects || [];
+    renderLocalProjects();
+    await selectProject(data.projectName, true);
+    toast(`已克隆导入「${data.projectName}」（${data.detectedKind}，${data.fileCount} 个文件）`);
+  } catch (err) {
+    toast("Git 导入失败：" + err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🔗 导入 Git";
   }
 };
 document.getElementById("switchWorkspaceBtn").onclick = async () => {

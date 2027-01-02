@@ -52,7 +52,7 @@ run(process.execPath, ["--input-type=module", "-e", `
   try {
     const response = await fetch(url);
     const html = await response.text();
-    if (!response.ok || !['adaptHistory','publishJobs','checkEnvironment','promoRun','promoCheck'].every(id=>html.includes(id)))
+    if (!response.ok || !['adaptHistory','publishJobs','checkEnvironment','promoRun','promoCheck','importZipBtn','importGitBtn','fixProjectDoctorBtn','rollbackProjectDoctorBtn'].every(id=>html.includes(id)))
       throw Error('Studio missing V3 controls');
     const state = await (await fetch(url+'/api/state')).json();
     if (state.version !== ${JSON.stringify(version)}) throw Error('Unexpected Studio version');
@@ -64,6 +64,9 @@ fs.cpSync(path.join(root, "tests/fixtures/portable"), path.join(cwd, "game"), { 
 assert.equal(cli('publish',['version']).version,version);
 cli("publish", ["list"]);
 cli("publish", ["inspect", "game"]);
+const docDry = cli("publish", ["doctor", "--project", "game", "--fix"]);
+assert.equal(docDry.ok, true);
+assert.equal(docDry.applied, false);
 const check = cli('publish',['preflight','game','--platforms','itch-io,crazygames']);
 assert.equal(check.check.rows.length,2);
 const kit = cli('publish',['promo','game','--parts','copy','--languages','zh-CN,en']);

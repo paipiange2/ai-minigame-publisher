@@ -11,6 +11,7 @@ import { engineHint, policy, sourceScope } from "./model.mjs";
 import { buildAndValidateDouyin, checkDouyinPackageStructure, findDouyinCli, unpackDouyinZip, verifyDouyinZip } from "./douyin.mjs";
 import { buildAndValidateWechat, findWechatCli, unpackWechatZip, verifyWechatPayload } from "./wechat.mjs";
 import { auditXiaohongshuPayload, packXiaohongshuWork, transformXiaohongshu } from "./xiaohongshu.mjs";
+import { canAiMigrateDedicated, migrateCanvas2dForDedicated } from "./migrate-canvas2d.mjs";
 
 const DEDICATED_PLATFORMS = new Set(["douyin-xiaozhan", "wechat-minigame"]);
 const NON_H5_KINDS = new Set(["douyin-xiaozhan-standard", "wechat-minigame-standard", "ambiguous-minigame"]);
@@ -63,7 +64,8 @@ export async function runJob(id,settings={}) {
     if (job.planId !== report.planId) fail("PLAN_STALE","工程已变化，请重新生成计划");
     if (job.ai && job.ai.mode!=="off") {
       if (!settings.authorized) fail("AI_CONSENT","请明确允许发送已列出的代码片段");
-      job.ai={...policy(job.ai.mode,job.ai),files:sourceScope(src),engine:engineHint(src),usage:{calls:0,tokens:0}};
+      const includeImports = job.ai.mode === "migrate" && job.targets.some(t => DEDICATED_PLATFORMS.has(t.platformId));
+      job.ai={...policy(job.ai.mode,job.ai),files:sourceScope(src, includeImports),engine:engineHint(src),usage:{calls:0,tokens:0}};
     }
     const input = snapshot(src);
     write(path.join(dir,"profile.json"),src.profile);
@@ -98,12 +100,16 @@ export async function runJob(id,settings={}) {
         const notify=phase=>progress(job,t,phase);
         const validate=async (dest,patched=false)=>{
           if (platform === "douyin-xiaozhan") {
-            const built = buildAndValidateDouyin({ input, dest, target: t, src, notify, checkCancel });
+            const built = canAiMigrateDedicated(job, t, platform)
+              ? await migrateCanvas2dForDedicated({ job, t, out: dest, input, src, settings, notify, checkCancel, platform })
+              : buildAndValidateDouyin({ input, dest, target: t, src, notify, checkCancel });
             douyinActions = built.douyinActions;
             return built;
           }
           if (platform === "wechat-minigame") {
-            return buildAndValidateWechat({ input, dest, target: t, src, notify, checkCancel });
+            return canAiMigrateDedicated(job, t, platform)
+              ? migrateCanvas2dForDedicated({ job, t, out: dest, input, src, settings, notify, checkCancel, platform })
+              : buildAndValidateWechat({ input, dest, target: t, src, notify, checkCancel });
           }
           if (platform === "xiaohongshu-widget") {
             notify("transforming");

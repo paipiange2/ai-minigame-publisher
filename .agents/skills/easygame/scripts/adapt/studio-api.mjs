@@ -7,6 +7,7 @@ import { createJob, jobStatus, progress, cancel, recentJobs } from "./jobs.mjs";
 import { record, read, digest, inventory, fail } from "./snapshot.mjs";
 import { policy, provider, sourceScope } from "./model.mjs";
 import { verifyRelease } from "./release.mjs";
+import { pruneAdaptStore } from "./gc.mjs";
 
 const worker = fileURLToPath(new URL("../adapt.mjs", import.meta.url));
 const active = job => ["queued", "running"].includes(job.status);
@@ -88,6 +89,15 @@ export function createAdaptApi({ project, previewOrigin, readRequestBody, sendJs
         }
         return send(200,{items});
       }
+      if (post && route === "gc") {
+        const result = pruneAdaptStore({
+          keepReleases: body.keepReleases ?? 10,
+          maxAgeDays: body.maxAgeDays ?? 7,
+          clearCache: body.clearCache === true,
+          apply: body.confirm === true
+        });
+        return send(200, result);
+      }
       if (post && route === "plan") {
         if (!body.projectName || path.isAbsolute(body.projectName)) fail("BAD_PROJECT", "请先选择工作区内的项目");
         const dir = project(body.projectName);
@@ -97,7 +107,8 @@ export function createAdaptApi({ project, previewOrigin, readRequestBody, sendJs
         if (ai.mode!=="off") {
           const settings=modelSettings();
           const {origin,model,address}=provider(settings);
-          report.ai={...ai,origin,model,format:settings.format==="compact"?"compact":"patch",files:sourceScope(src)};
+          const includeImports = ai.mode === "migrate" && report.targets.some(t => ["wechat-minigame", "douyin-xiaozhan"].includes(t.platformId));
+          report.ai={...ai,origin,model,format:settings.format==="compact"?"compact":"patch",files:sourceScope(src, includeImports)};
           binding=digest([address,model,settings.format]);
           report.planId=digest([report.planId,report.ai,binding]);
         }

@@ -39,6 +39,7 @@ const DEFAULT_EXCLUDES = new Set([
   "xhs-session.json",
   "dist-publish",
   ".studio-backup",
+  ".easygame-doctor-backup",
   ".DS_Store",
   "Thumbs.db",
   "publish-report.json",
@@ -4284,6 +4285,9 @@ async function main() {
         "  node publish.mjs list [--json]",
         "  node publish.mjs doctor [--platforms a,b | --preset name] [--auth] [--environment] [--json]",
         "  node publish.mjs doctor --project <projectDir> [--platforms a,b | --preset name] [--config file] [--prompt] [--json]",
+        "  node publish.mjs doctor --project <projectDir> --fix [--apply] [--json] | --backups [--json] | --rollback [backupId] [--json]",
+        "  node publish.mjs import <game.zip> [--workspace <dir>] [--name <folder>] [--overwrite] [--json]",
+        "  node publish.mjs import-git <https://...> [--workspace <dir>] [--branch <ref>] [--subdir <path>] [--name <folder>] [--overwrite] [--json]",
         "  node publish.mjs setup  [--platforms a,b | --preset name] [--yes] [--json]",
         "  node publish.mjs login  [--platforms a,b | --preset name] [--dry-run] [--json]",
         "  node publish.mjs scan <rootDir> [--depth 2] [--json]",
@@ -4376,6 +4380,33 @@ async function main() {
       return;
     }
 
+    if (command === "import-git") {
+      const repoUrl = positionals[0];
+      if (!repoUrl) throw new Error("缺少参数 <repoUrl>（用法：publish.mjs import-git <https://github.com/user/repo> [--branch main] [--subdir path] [--workspace <dir>] [--name <folder>] [--overwrite]）。");
+      const { importGitRepo } = await import("./import-project.mjs");
+      const workspaceDir = flags.workspace ? path.resolve(String(flags.workspace)) : process.cwd();
+      const report = importGitRepo({
+        repoUrl,
+        workspaceDir,
+        branch: flags.branch ? String(flags.branch) : undefined,
+        subdir: flags.subdir ? String(flags.subdir) : undefined,
+        projectName: flags.name ? String(flags.name) : undefined,
+        overwrite: Boolean(flags.overwrite),
+        allowLocalFile: process.env.EASYGAME_ALLOW_LOCAL_GIT === "1"
+      });
+      if (asJson) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(`已安全克隆导入 Git 工程：${report.projectName}`);
+        console.log(`来源：${report.repoUrl}${report.branch ? ` (${report.branch})` : ""}`);
+        console.log(`目录：${report.projectDir}`);
+        console.log(`类型：${report.detectedKind} · 文件数：${report.fileCount} · 体积：${(report.totalBytes / 1048576).toFixed(2)} MiB`);
+        console.log(`代码体检：通过 ${report.doctorSummary.pass} · 告警 ${report.doctorSummary.warning} · 受阻 ${report.doctorSummary.blocked}`);
+      }
+      process.exitCode = 0;
+      return;
+    }
+
     if (command === "create-taptap-draft") {
       const targetDir = positionals[0];
       if (!targetDir) throw new Error("缺少参数 <projectDir>。");
@@ -4447,6 +4478,67 @@ async function main() {
         if (flags.auth || flags.environment) {
           throw new Error("doctor --project 为纯本地只读工程代码体检，不支持与 --auth 或 --environment 同时使用；检查本机环境或登录态请运行 `doctor --environment` / `doctor --auth`。");
         }
+        if (flags.backups) {
+          const { listDoctorBackups } = await import("./project-doctor-fix.mjs");
+          const backups = listDoctorBackups(projectTarget);
+          const payload = { ok: true, version: VERSION, projectDir: path.resolve(projectTarget), backups };
+          if (asJson) {
+            console.log(JSON.stringify(payload, null, 2));
+          } else if (backups.length === 0) {
+            console.log("当前项目暂无 doctor --fix 备份记录。");
+          } else {
+            console.log(`EasyGame Doctor Backups（共 ${backups.length} 条，按时间倒序）：`);
+            for (const b of backups) {
+              console.log(`- ${b.id} | 文件 ${b.fileCount} 个 | ${b.restoredAt ? `已回滚于 ${b.restoredAt}` : "未回滚"}`);
+            }
+          }
+          process.exitCode = 0;
+          return;
+        }
+        if (flags.rollback) {
+          const { rollbackDoctorFixes } = await import("./project-doctor-fix.mjs");
+          const backupId = typeof flags.rollback === "string" && flags.rollback.trim() ? flags.rollback.trim() : null;
+          const result = rollbackDoctorFixes({
+            projectDir: projectTarget,
+            backupId,
+            platforms: selected,
+            configPath: flags.config || null,
+            registry
+          });
+          result.version = VERSION;
+          if (asJson) {
+            console.log(JSON.stringify(result, null, 2));
+          } else {
+            console.log(`EasyGame Doctor Rollback — 已校验 SHA-256 并回滚备份 ${result.backupId}`);
+            console.log(`已恢复文件：${result.filesRestored.length} 个${result.filesRemoved.length ? `，移除新建文件：${result.filesRemoved.length} 个` : ""}`);
+          }
+          process.exitCode = 0;
+          return;
+        }
+        if (flags.fix) {
+          const { applyDoctorFixes } = await import("./project-doctor-fix.mjs");
+          const result = applyDoctorFixes({
+            projectDir: projectTarget,
+            platforms: selected,
+            configPath: flags.config || null,
+            registry,
+            apply: Boolean(flags.apply)
+          });
+          result.version = VERSION;
+          if (asJson) {
+            console.log(JSON.stringify(result, null, 2));
+          } else {
+            const modeLabel = result.applied ? "已备份并应用修复" : "干跑预览（未修改任何文件，追加 --apply 执行写入）";
+            console.log(`EasyGame Doctor Fix — ${modeLabel}`);
+            console.log(`发现可自动修复项：${result.fixCount} 处（涉及 ${result.filesAffected.length} 个文件）`);
+            if (result.backupDir) console.log(`自动备份目录：${result.backupDir}`);
+            for (const fx of result.fixes) {
+              console.log(`- [${fx.ruleId}] ${fx.file}：${fx.description}（${fx.before} -> ${fx.after || "(移除)"}）`);
+            }
+          }
+          process.exitCode = 0;
+          return;
+        }
         const { diagnoseProject, formatProjectDoctorReport, buildDoctorFixPrompt } = await import("./project-doctor.mjs");
         const report = diagnoseProject({
           projectDir: projectTarget,
@@ -4469,8 +4561,8 @@ async function main() {
         process.exitCode = 0;
         return;
       }
-      if (flags.prompt) {
-        throw new Error("--prompt 仅支持与 doctor --project <projectDir> 同时使用。");
+      if (flags.prompt || flags.fix || flags.apply || flags.rollback || flags.backups) {
+        throw new Error("--prompt / --fix / --apply / --rollback / --backups 仅支持与 doctor --project <projectDir> 同时使用。");
       }
       const report = runDoctor(registry, selected, { checkAuth: Boolean(flags.auth) });
       report.version = VERSION;

@@ -75,20 +75,32 @@ export function source(project) {
     web = path.join(web, "dist");
   }
   const hasIndex = fs.existsSync(path.join(web, "index.html"));
-  const isDouyinStandard = !hasIndex &&
+  const isMiniGameStandard = !hasIndex &&
     fs.existsSync(path.join(web, "game.js")) &&
     fs.existsSync(path.join(web, "game.json")) &&
     fs.existsSync(path.join(web, "project.config.json"));
-  if (!hasIndex && !isDouyinStandard) fail("NEEDS_BUILD", "请先生成 index.html 或 dist/index.html");
+  if (!hasIndex && !isMiniGameStandard) fail("NEEDS_BUILD", "请先生成 index.html 或 dist/index.html");
   inside(root, fs.realpathSync(web));
   if (path.relative(root, web) !== path.relative(root, fs.realpathSync(web))) fail("UNSAFE_PATH", "入口不能通过链接访问");
   if (!path.relative(root, store()).startsWith("..") && !path.isAbsolute(path.relative(root, store()))) fail("OUTSIDE_ROOT", "构建缓存必须位于工程之外");
   const tree = inventory(web, new Set(config.exclude || []));
-  if (isDouyinStandard) {
+  if (isMiniGameStandard) {
+    let projCfg = {};
+    try { projCfg = read(path.join(web, "project.config.json")); } catch { /* ignore invalid JSON here */ }
+    const gameJsHead = fs.readFileSync(path.join(web, "game.js"), "utf8").slice(0, 65536);
+    const hasWechatSignal = projCfg?.compileType === "game" || /\bwx\s*\./.test(gameJsHead);
+    const hasDouyinSignal = /\b(?:dy|tt)\s*\./.test(gameJsHead) ||
+      /douyin-interact-bridge|openplay/i.test(gameJsHead) ||
+      Boolean(projCfg?.openplay || projCfg?.engine === "douyin");
+    const kind = hasWechatSignal && hasDouyinSignal
+      ? "ambiguous-minigame"
+      : hasWechatSignal
+        ? "wechat-minigame-standard"
+        : "douyin-xiaozhan-standard";
     const profile = {
-      schemaVersion: 1, sourceTreeSha256: tree.sha, kind: "douyin-xiaozhan-standard", entry: "game.js",
+      schemaVersion: 1, sourceTreeSha256: tree.sha, kind, entry: "game.js",
       webRoot: path.relative(root, web) || ".", size: tree.size, files: tree.files.length,
-      renderers: ["canvas"], title: config.title || path.basename(root), ready: false
+      renderers: ["canvas"], title: config.title || projCfg?.projectname || path.basename(root), ready: false
     };
     return { root, web, config, profile, tree, projectId: digest(root) };
   }

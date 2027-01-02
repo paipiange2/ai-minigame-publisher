@@ -7,6 +7,7 @@ import { digest, fail, inside, inventory, read, record, store, write } from "./s
 import { checkAssets, openBrowser, replay, unpackCandidate } from "./validate.mjs";
 import { issueScope, destinationFor } from "./delivery.mjs";
 import { checkDouyinPackageStructure, findDouyinCli, unpackDouyinZip, verifyDouyinZip } from "./douyin.mjs";
+import { checkWechatPackageBudget, findWechatCli, scanWechatResidualDom, unpackWechatZip, verifyWechatPayload } from "./wechat.mjs";
 export { confirmRelease, claimSubmission } from "./delivery.mjs";
 
 function check(condition, reason) {
@@ -33,7 +34,9 @@ function prepareTarget(dir, target, sourceTreeSha256, unpackDir) {
   check(target.kind === (platformId === "bilibili-toy" ? "directory" : "zip") &&
     target.archiveRoot === archiveRoot && target.path === `${platformId}/game.zip` &&
     digest(read(manifestPath)) === digest({ ...target, sourceTreeSha256 }), `${platformId} 清单不匹配`);
-  const expectedOfficial = platformId === "douyin-xiaozhan" ? "cli_simulator_passed" : (target.official ? "not_run" : "not_applicable");
+  const expectedOfficial = platformId === "douyin-xiaozhan" ? "cli_simulator_passed"
+    : platformId === "wechat-minigame" ? (["not_run", "devtools_cli_passed"].includes(checks.browser?.officialStatus) ? checks.browser.officialStatus : "not_run")
+    : (target.official ? "not_run" : "not_applicable");
   check(target.phase === "finished" && digest(checks) === checksDigest &&
     checks.assets === "passed" && checks.zip === "passed" && ["passed", "not_run"].includes(checks.browser?.status) &&
     checks.official === expectedOfficial &&
@@ -46,6 +49,10 @@ function prepareTarget(dir, target, sourceTreeSha256, unpackDir) {
   if (platformId === "douyin-xiaozhan") {
     unpackDouyinZip(zipPath, unpackDir, payloadTreeSha256);
     checkDouyinPackageStructure(unpackDir);
+  } else if (platformId === "wechat-minigame") {
+    unpackWechatZip(zipPath, unpackDir, payloadTreeSha256);
+    checkWechatPackageBudget(unpackDir);
+    check(scanWechatResidualDom(unpackDir).length === 0, `${platformId} 存在残留浏览器 DOM API`);
   } else {
     unpackCandidate(zipPath, unpackDir, payloadTreeSha256, archiveRoot === "." ? "" : `${archiveRoot}/`);
     const root = target.kind === "directory" ? payloadDir : unpackDir;
@@ -195,6 +202,21 @@ export async function verifyRelease(releaseId, platforms) {
           check(digest(fs.readFileSync(prepared.artifact.zipPath)) === archiveSha256, "复验期间产物发生变化");
           row.checks = { assets: "passed", zip: "passed", external: target.checks.external,
             browser: result, official: "cli_simulator_passed" };
+          row.checksDigest = digest(row.checks);
+          row.outcome = "candidate";
+          row.reason = [result.reason, target.official].filter(Boolean).join("；");
+        } else if (platformId === "wechat-minigame") {
+          const result = verifyWechatPayload({
+            payloadDir: unpackDir,
+            evidenceDir: evidence,
+            mode: target.mode,
+            roundSeconds: target.roundSeconds,
+            cli: findWechatCli()
+          });
+          check(inventory(unpackDir).sha === payloadTreeSha256 &&
+            digest(fs.readFileSync(prepared.artifact.zipPath)) === archiveSha256, "复验期间产物发生变化");
+          row.checks = { assets: "passed", zip: "passed", external: target.checks.external,
+            browser: result, official: result.officialStatus || "not_run" };
           row.checksDigest = digest(row.checks);
           row.outcome = "candidate";
           row.reason = [result.reason, target.official].filter(Boolean).join("；");

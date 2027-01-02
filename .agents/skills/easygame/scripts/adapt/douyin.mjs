@@ -166,6 +166,34 @@ function detectGameModule(src) {
 export function douyinPlan(src) {
   const platCfg = src.config.platforms?.["douyin-xiaozhan"] || {};
   const official = "官方 CLI 校验与双 DPR 模拟器自检通过后，真机体验与网页投稿仍需单独确认";
+  if (src.profile.kind === "ambiguous-minigame") {
+    return {
+      mode: "blocked",
+      orientation: "portrait",
+      feedOrientation: "portrait",
+      customDetailEntryButton: false,
+      detailEntryMode: "standard",
+      readiness: "blocked",
+      blockers: ["AMBIGUOUS_HOST"],
+      blockerDetails: [{ code: "AMBIGUOUS_HOST", detail: "同时检测到微信小游戏与抖音小站宿主标记，请明确工程类型后再构建" }],
+      steps: ["douyin-check"],
+      official
+    };
+  }
+  if (src.profile.kind === "wechat-minigame-standard") {
+    return {
+      mode: "blocked",
+      orientation: "portrait",
+      feedOrientation: "portrait",
+      customDetailEntryButton: false,
+      detailEntryMode: "standard",
+      readiness: "blocked",
+      blockers: ["DOUYIN_WECHAT_PROJECT_UNSUPPORTED"],
+      blockerDetails: [{ code: "DOUYIN_WECHAT_PROJECT_UNSUPPORTED", detail: "检测到微信小游戏工程，请从原始 H5 Canvas 2D 源码迁移至抖音小站" }],
+      steps: ["douyin-check"],
+      official
+    };
+  }
   if (src.profile.kind === "douyin-xiaozhan-standard") {
     return {
       mode: "standard-product",

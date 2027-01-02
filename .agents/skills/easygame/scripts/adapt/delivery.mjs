@@ -80,6 +80,9 @@ export function destinationFor(platformId, cfg, preview) {
     action: preview ? "upload_draft" : "open_publish_page",
     taskId: cfg.taskId == null ? undefined : String(cfg.taskId),
     pcMode: cfg.pcMode === true, firstScreen: cfg.firstScreen };
+  if (platformId === "wechat-minigame") return { ...destination,
+    action: "devtools_handoff",
+    wxAppId: String(cfg.wxAppId || cfg.appId || "touristappid").trim() };
   return { ...destination, action: "handoff" };
 }
 

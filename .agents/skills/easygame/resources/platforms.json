@@ -552,7 +552,7 @@
       "region": "cn",
       "tier": "B",
       "tierLabel": "标准包 + 微信开发者工具 / miniprogram-ci",
-      "acceptedProjectKinds": ["h5-web"],
+      "acceptedProjectKinds": ["h5-web", "wechat-minigame-standard"],
       "maxBundleSizeMB": 20,
       "cli": {
         "primary": "miniprogram-ci",

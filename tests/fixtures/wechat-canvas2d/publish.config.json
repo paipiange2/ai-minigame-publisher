@@ -1,0 +1,16 @@
+{
+  "title": "星轨捕手",
+  "summary": "覆盖点击、拖拽、计时与存档四类能力的微信小游戏 Canvas 2D 基准夹具。",
+  "version": "1.0.0",
+  "adapt": {
+    "wechat": {
+      "gameModule": "src/game.js"
+    }
+  },
+  "platforms": {
+    "wechat-minigame": {
+      "wxAppId": "wx1234567890abcdef",
+      "orientation": "portrait"
+    }
+  }
+}

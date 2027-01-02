@@ -9,6 +9,10 @@ import { checkAssets, unpackCandidate, openBrowser, replay } from "./validate.mj
 import { attemptTarget } from "./repair.mjs";
 import { engineHint, policy, sourceScope } from "./model.mjs";
 import { buildAndValidateDouyin, checkDouyinPackageStructure, findDouyinCli, unpackDouyinZip, verifyDouyinZip } from "./douyin.mjs";
+import { buildAndValidateWechat, findWechatCli, unpackWechatZip, verifyWechatPayload } from "./wechat.mjs";
+
+const DEDICATED_PLATFORMS = new Set(["douyin-xiaozhan", "wechat-minigame"]);
+const NON_H5_KINDS = new Set(["douyin-xiaozhan-standard", "wechat-minigame-standard", "ambiguous-minigame"]);
 
 function checkBaseline(baseline, current) {
   if (baseline.status !== "passed") return;
@@ -63,16 +67,20 @@ export async function runJob(id,settings={}) {
     const input = snapshot(src);
     write(path.join(dir,"profile.json"),src.profile);
     write(path.join(dir,"plan.json"),report);
-    const needH5Baseline = src.profile.kind !== "douyin-xiaozhan-standard" &&
-      job.targets.some(t => t.platformId !== "douyin-xiaozhan");
-    if (src.profile.kind !== "douyin-xiaozhan-standard") checkAssets(input);
+    const isNonH5 = NON_H5_KINDS.has(src.profile.kind);
+    const needH5Baseline = !isNonH5 &&
+      job.targets.some(t => !DEDICATED_PLATFORMS.has(t.platformId));
+    if (!isNonH5) checkAssets(input);
     if (needH5Baseline) {
       browser = await openBrowser();
       progress(job,null,"baseline");
       job.baseline = await replay(browser,input,src.config,path.join(dir,"baseline"));
     } else {
       progress(job,null,"baseline");
-      job.baseline = { status: "not_applicable", environment: "douyin-cli", reason: "抖音小站专用迁移由官方 CLI 与双 DPR 模拟器验收" };
+      const onlyWechat = job.targets.every(t => t.platformId === "wechat-minigame");
+      job.baseline = onlyWechat
+        ? { status: "not_applicable", environment: "wechat-vm", reason: "微信小游戏专用迁移由本地 wx 运行时模拟、残留 DOM 扫描与可选微信开发者工具 CLI 验收" }
+        : { status: "not_applicable", environment: "dedicated", reason: "专用小游戏迁移目标由各自平台运行时/CLI 独立验收" };
     }
     const releaseId = "rel_" + randomUUID(), releaseDir = record("releases",releaseId);
     let douyinActions;
@@ -92,6 +100,9 @@ export async function runJob(id,settings={}) {
             const built = buildAndValidateDouyin({ input, dest, target: t, src, notify, checkCancel });
             douyinActions = built.douyinActions;
             return built;
+          }
+          if (platform === "wechat-minigame") {
+            return buildAndValidateWechat({ input, dest, target: t, src, notify, checkCancel });
           }
           notify("transforming");
           const work = path.join(dest,"work"), sealed = path.join(dest,"candidate");
@@ -128,6 +139,14 @@ export async function runJob(id,settings={}) {
             return { sealed, change: row.changes[0], external: { ok: true, external: [] },
               artifact: { sha256: row.archiveSha256, zipBytes: bytes.length }, tree, result };
           }
+          if (platform === "wechat-minigame") {
+            const tree = unpackWechatZip(archive, payload, row.payloadTreeSha256);
+            const result = verifyWechatPayload({ payloadDir: payload, evidenceDir: path.join(out, "evidence"),
+              mode: t.mode, roundSeconds: t.roundSeconds, cli: findWechatCli(), checkCancel });
+            Object.assign(t, { restoredFrom: job.resumeFrom, strategy: row.strategy, blockers: [], readiness: "ready" });
+            return { sealed, change: row.changes[0], external: { ok: true, external: [] },
+              artifact: { sha256: row.archiveSha256, zipBytes: bytes.length }, tree, result };
+          }
           unpackCandidate(archive,payload,row.payloadTreeSha256,prefixDir?prefixDir+"/":"");
           const external=checkAssets(payload);
           const result=await replay(browser,payload,src.config,path.join(out,"evidence"),platform);
@@ -140,12 +159,14 @@ export async function runJob(id,settings={}) {
         };
         const completed=checkpoint(job,platform);
         const {sealed,change,external,artifact,tree,result}=completed ? await restore(completed) :
-          platform === "douyin-xiaozhan" ? await validate(out, false) :
+          DEDICATED_PLATFORMS.has(platform) ? await validate(out, false) :
           await attemptTarget({job,t,out,input,settings,notify,checkCancel,validate,config:src.config});
         checkCancel();
         t.changes=[change];
         t.archiveRoot = prefixDir || ".";
-        const officialStatus = platform === "douyin-xiaozhan" ? "cli_simulator_passed" : (t.official ? "not_run" : "not_applicable");
+        const officialStatus = platform === "douyin-xiaozhan" ? "cli_simulator_passed"
+          : platform === "wechat-minigame" ? (result.officialStatus || "not_run")
+          : (t.official ? "not_run" : "not_applicable");
         t.checks = {assets:"passed", zip:"passed", external, browser:result, official:officialStatus};
         t.outcome = result.status==="passed" && !t.official ? "verified" : "candidate";
         t.reason = [result.reason,t.official].filter(Boolean).join("；");

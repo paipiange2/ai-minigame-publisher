@@ -867,7 +867,404 @@ export const PROJECT_DOCTOR_RULES = [
     }
   },
 
+  // ---- Metadata / Config Media ----
+  {
+    id: "CONFIG_MEDIA_MISSING",
+    title: "publish.config.json 配置的媒体文件不存在",
+    severity: "error",
+    category: "metadata",
+    confidence: "confirmed",
+    effort: "low",
+    autoFixable: false,
+    fixMethod: "补齐缺失的图标/封面文件或修正 publish.config.json 路径",
+    evaluate(facts, ctx) {
+      const missing = facts.metadata?.missingConfigMedia || [];
+      if (missing.length === 0) return [];
+      const compatIds = ctx.compatiblePlatforms.map((p) => p.id);
+      return missing.map((hit) => {
+        const targets = hit.scope === "global"
+          ? compatIds
+          : [hit.scope];
+        return makeFinding(this, {
+          platforms: targets,
+          file: "publish.config.json",
+          evidence: `${hit.scope === "global" ? hit.field : `platforms.${hit.scope}.${hit.field}`}: "${hit.ref}"`,
+          advice: `配置文件显式引用的 ${hit.field} 文件 "${hit.ref}" 在工程目录中不存在，上传或提审前请补齐文件或修改路径。`
+        });
+      });
+    }
+  },
+  // ---- Asset Cropping ----
+  {
+    id: "ASSET_CROPPING_OPPORTUNITY",
+    title: "发现可裁剪的多语言 / 示例 / 未压缩音频资源",
+    severity: "info",
+    category: "size",
+    confidence: "confirmed",
+    effort: "low",
+    autoFixable: false,
+    fixMethod: "在构建或 publish.config.json exclude 中裁剪或转码压缩",
+    evaluate(facts, ctx) {
+      if (facts.detectedKind !== "h5-web") return [];
+      const croppable = facts.cropping?.croppableBytes || 0;
+      if (croppable < 1024 * 1024) return [];
+      const severity = facts.totalBytes > 10 * 1024 * 1024 ? "warning" : "info";
+      const topItems = (facts.cropping.items || []).slice(0, 5);
+      const summary = topItems
+        .map((it) => `${it.path} (${formatMiB(it.bytes)} MiB)`)
+        .join("、");
+      return [
+        makeFinding(this, {
+          platforms: ctx.h5Ids,
+          severity,
+          file: topItems[0]?.path || facts.relativePackageRoot,
+          evidence: `可裁剪/压缩估算 ${formatMiB(croppable)} MiB：${summary}`,
+          advice: `检测到未参与核心运行的多语言/文档/示例目录或大体积未压缩音频（.wav/.bmp），合计约 ${formatMiB(croppable)} MiB。可通过 exclude 配置裁剪或将 .wav 转为 .mp3/.ogg，显著降低首屏与包体体积。`
+        })
+      ];
+    }
+  },
+  // ---- Storage Sandbox Guard ----
+  {
+    id: "STORAGE_SANDBOX_GUARD_HINT",
+    title: "浏览器存储 API 建议增加异常保护（try/catch）",
+    severity: "info",
+    category: "runtime",
+    confidence: "medium",
+    effort: "low",
+    autoFixable: false,
+    fixMethod: "为 localStorage/sessionStorage/indexedDB 访问包裹 try/catch",
+    evaluate(facts, ctx) {
+      const hits = facts.runtime?.unguardedStorage || [];
+      if (facts.detectedKind !== "h5-web" || hits.length === 0) return [];
+      const targets = ctx.h5Ids.filter((id) =>
+        ["xiaohongshu-widget", "youtube-playables", "douyin-xiaozhan", "itch-io", "crazygames", "taptap-play", "bilibili-toy"].includes(id)
+      );
+      if (targets.length === 0) return [];
+      return mapHits(hits.slice(0, 5), this, (hit) => ({
+        platforms: targets,
+        file: hit.displayFile,
+        line: hit.line,
+        evidence: hit.evidence,
+        advice: "部分平台沙箱 iframe 或隐私模式下访问 localStorage/sessionStorage/indexedDB 会抛出 SecurityError。建议封装读写 helper 并包裹 try/catch 降级为内存存储。"
+      }));
+    }
+  },
+  // ---- Xiaohongshu Deep Checks ----
+  {
+    id: "XHS_SDK_ABILITY_CONFIG_MISMATCH",
+    title: "代码调用了小红书高级能力 SDK 但配置未开启",
+    severity: "warning",
+    category: "sdk",
+    confidence: "high",
+    effort: "low",
+    autoFixable: false,
+    fixMethod: "在 publish.config.json platforms.xiaohongshu-widget 补充对应能力配置",
+    evaluate(facts) {
+      if (facts.detectedKind !== "h5-web") return [];
+      const caps = facts.xhsCapabilities || {};
+      const cfg = facts.xhsConfig || { advancedAbilities: [], authorizations: [], rewardEnabled: false };
+      const findings = [];
+      if (caps.leaderboard && !cfg.advancedAbilities.includes("apiCloudStore") && !cfg.authorizations.includes("apiCloudStore")) {
+        findings.push(
+          makeFinding(this, {
+            platforms: ["xiaohongshu-widget"],
+            file: caps.leaderboard.displayFile,
+            line: caps.leaderboard.line,
+            evidence: caps.leaderboard.evidence,
+            suggestedFix: '"advancedAbilities": ["apiCloudStore"]',
+            advice: "检测到调用小红书排行榜 SDK，但 publish.config.json 未开启 apiCloudStore（开启时会自动勾选用户头像和昵称权限）。"
+          })
+        );
+      }
+      if (caps.aiChat && !cfg.advancedAbilities.includes("ai_chat")) {
+        findings.push(
+          makeFinding(this, {
+            platforms: ["xiaohongshu-widget"],
+            file: caps.aiChat.displayFile,
+            line: caps.aiChat.line,
+            evidence: caps.aiChat.evidence,
+            suggestedFix: '"advancedAbilities": ["ai_chat"]',
+            advice: "检测到调用 xhs.AI.createModel()，但 publish.config.json 未在 advancedAbilities 中开启 ai_chat，可能导致平台对话不可用。"
+          })
+        );
+      }
+      if (caps.rewardAuthor && !cfg.rewardEnabled) {
+        findings.push(
+          makeFinding(this, {
+            platforms: ["xiaohongshu-widget"],
+            file: caps.rewardAuthor.displayFile,
+            line: caps.rewardAuthor.line,
+            evidence: caps.rewardAuthor.evidence,
+            suggestedFix: '"rewardAbility": { "enabled": true }',
+            advice: "检测到调用 xhs.miniTool.rewardAuthor()，但 publish.config.json 未配置启用赞赏能力，可能导致无法调起赞赏面板。"
+          })
+        );
+      }
+      return findings;
+    }
+  },
+  {
+    id: "XHS_MEDIA_SPEC_MISMATCH",
+    title: "小红书图标或封面不符合官方尺寸 / 格式规范",
+    severity: "error",
+    category: "metadata",
+    confidence: "confirmed",
+    effort: "low",
+    autoFixable: false,
+    fixMethod: "按 1:1 图标 (≤5 MiB) 与 3:4 封面 (≤10 MiB) PNG/JPG 准备素材",
+    evaluate(facts) {
+      if (facts.detectedKind !== "h5-web") return [];
+      const cfg = facts.xhsConfig || {};
+      const findings = [];
+      if (cfg.iconCheck && !cfg.iconCheck.ok) {
+        findings.push(
+          makeFinding(this, {
+            platforms: ["xiaohongshu-widget"],
+            severity: "error",
+            autoFixable: false,
+            file: cfg.iconCheck.rel,
+            evidence: cfg.iconCheck.errors.join("；"),
+            advice: "小红书显式配置的图标不符合规范（需 JPG/PNG、1:1 正方形、≤5 MiB），提审前请替换或转码。"
+          })
+        );
+      }
+      if (cfg.coverCheck && !cfg.coverCheck.ok) {
+        if (cfg.coverCheck.explicit) {
+          findings.push(
+            makeFinding(this, {
+              platforms: ["xiaohongshu-widget"],
+              severity: "error",
+              autoFixable: false,
+              file: cfg.coverCheck.rel,
+              evidence: cfg.coverCheck.errors.join("；"),
+              advice: "小红书显式配置的封面不符合规范（需 JPG/PNG、3:4 竖版比例、≤10 MiB），提审前请替换或转码。"
+            })
+          );
+        } else {
+          findings.push(
+            makeFinding(this, {
+              platforms: ["xiaohongshu-widget"],
+              severity: "info",
+              autoFixable: true,
+              autoFixBy: "publish.mjs promo",
+              fixMethod: "运行 publish.mjs promo 自动生成 3:4 竖版封面或手动配置 platforms.xiaohongshu-widget.cover",
+              file: cfg.coverCheck.rel,
+              evidence: cfg.coverCheck.errors.join("；"),
+              advice: `默认探测封面 ${cfg.coverCheck.rel} 不满足小红书 3:4 JPG/PNG 规范；开发期不阻断，送审前可用 publish.mjs promo 生成或显式指定 cover。`
+            })
+          );
+        }
+      }
+      return findings;
+    }
+  },
+  {
+    id: "XHS_COPY_LENGTH_LIMIT",
+    title: "小红书作品名称或一句话简介超过 14 字符上限",
+    severity: "error",
+    category: "metadata",
+    confidence: "confirmed",
+    effort: "low",
+    autoFixable: false,
+    fixMethod: "在 platforms.xiaohongshu-widget 中设置 ≤14 字 appName / slogan",
+    evaluate(facts) {
+      if (facts.detectedKind !== "h5-web") return [];
+      const cfg = facts.xhsConfig || {};
+      const findings = [];
+      if (cfg.explicitAppName && cfg.explicitAppName.length > 14) {
+        findings.push(
+          makeFinding(this, {
+            platforms: ["xiaohongshu-widget"],
+            severity: "error",
+            autoFixable: false,
+            file: "publish.config.json",
+            evidence: `appName "${cfg.explicitAppName}"（${cfg.explicitAppName.length}/14 字符）`,
+            advice: "小红书小工具名称硬性上限为 14 字符（禁止静默截断），请精简 platforms.xiaohongshu-widget.appName。"
+          })
+        );
+      } else if (!cfg.explicitAppName && cfg.effectiveTitle && cfg.effectiveTitle.length > 14) {
+        findings.push(
+          makeFinding(this, {
+            platforms: ["xiaohongshu-widget"],
+            severity: "info",
+            autoFixable: true,
+            autoFixBy: "publish.mjs promo",
+            fixMethod: "使用 publish.mjs promo 生成短文案或在 platforms.xiaohongshu-widget.appName 指定 ≤14 字名称",
+            file: "publish.config.json",
+            evidence: `默认标题 "${cfg.effectiveTitle}"（${cfg.effectiveTitle.length}/14 字符）`,
+            advice: "当前全局/推导标题超过小红书 14 字符上限；开发期不阻断，提审前请在 platforms.xiaohongshu-widget.appName 填写 ≤14 字短名。"
+          })
+        );
+      }
+
+      if (cfg.explicitSlogan && cfg.explicitSlogan.length > 14) {
+        findings.push(
+          makeFinding(this, {
+            platforms: ["xiaohongshu-widget"],
+            severity: "error",
+            autoFixable: false,
+            file: "publish.config.json",
+            evidence: `slogan "${cfg.explicitSlogan}"（${cfg.explicitSlogan.length}/14 字符）`,
+            advice: "小红书小工具一句话简介硬性上限为 14 字符（禁止静默截断），请精简 platforms.xiaohongshu-widget.slogan。"
+          })
+        );
+      } else if (!cfg.explicitSlogan && cfg.effectiveSummary && cfg.effectiveSummary.length > 14) {
+        findings.push(
+          makeFinding(this, {
+            platforms: ["xiaohongshu-widget"],
+            severity: "info",
+            autoFixable: true,
+            autoFixBy: "publish.mjs promo",
+            fixMethod: "使用 publish.mjs promo 生成短文案或在 platforms.xiaohongshu-widget.slogan 指定 ≤14 字简介",
+            file: "publish.config.json",
+            evidence: `默认简介 "${cfg.effectiveSummary.slice(0, 32)}${cfg.effectiveSummary.length > 32 ? "…" : ""}"（${cfg.effectiveSummary.length}/14 字符）`,
+            advice: "当前全局/推导简介超过小红书 14 字符上限；开发期不阻断，提审前请在 platforms.xiaohongshu-widget.slogan 填写 ≤14 字短句。"
+          })
+        );
+      }
+      return findings;
+    }
+  },
+  {
+    id: "YOUTUBE_AUDIO_LIFECYCLE_HINT",
+    title: "检测到音频 API，建议对接 YouTube 静音切换回调",
+    severity: "info",
+    category: "sdk",
+    confidence: "medium",
+    effort: "low",
+    autoFixable: false,
+    fixMethod: "监听 ytgame.system.onAudioEnabledChange 并读取 isAudioEnabled()",
+    evaluate(facts) {
+      if (facts.detectedKind !== "h5-web" || !facts.audioUsed || facts.sdks.youtubeAudioHandled) return [];
+      return [
+        makeFinding(this, {
+          platforms: ["youtube-playables"],
+          file: facts.displayEntryHtml,
+          suggestedFix: "ytgame.system.onAudioEnabledChange((enabled) => setMuted(!enabled));",
+          advice: "YouTube Playables 审核要求游戏尊重宿主静音按钮。检测到项目使用了音频 API，但未发现 onAudioEnabledChange / isAudioEnabled 调用，建议在适配时接入。"
+        })
+      ];
+    }
+  },
   // ---- Douyin Xiaozhan ----
+  {
+    id: "DOUYIN_FREE_TEXT_INPUT_FORBIDDEN",
+    title: "抖音小站禁止自由文本输入控件或 prompt()",
+    severity: "error",
+    category: "runtime",
+    confidence: "confirmed",
+    effort: "medium",
+    autoFixable: false,
+    fixMethod: "移除文本输入控件，改为预设选项/按钮或数字步进器",
+    evaluate(facts) {
+      if (facts.detectedKind !== "h5-web") return [];
+      const htmlHits = facts.html?.freeTextInputs || [];
+      const promptHits = facts.runtime?.promptCalls || [];
+      const findings = [];
+      findings.push(
+        ...mapHits(htmlHits, this, (hit) => ({
+          platforms: ["douyin-xiaozhan"],
+          file: hit.displayFile,
+          line: hit.line,
+          evidence: hit.evidence,
+          advice: `抖音小站容器审核禁止自由文本输入（检测到 ${hit.kind}）。请移除输入框，改用预设标签/选项按钮或虚拟数字面板。`
+        }))
+      );
+      findings.push(
+        ...mapHits(promptHits, this, (hit) => ({
+          platforms: ["douyin-xiaozhan"],
+          file: hit.displayFile,
+          line: hit.line,
+          evidence: hit.evidence,
+          advice: "抖音小站容器禁止调用 window.prompt() 自由文本输入弹窗。请改为自定义确认弹窗或预设选项。"
+        }))
+      );
+      return capFindings(findings);
+    }
+  },
+  {
+    id: "DOUYIN_LANDSCAPE_FEED_BUTTON_CONFLICT",
+    title: "横屏抖音小站 Feed 禁止自定义详情入口按钮",
+    severity: "error",
+    category: "runtime",
+    confidence: "confirmed",
+    effort: "low",
+    autoFixable: false,
+    fixMethod: "在 openplay.json 设置 customDetailEntryButton: false 并移除 dy.enterDetail()/setBtnVisibility()",
+    evaluate(facts) {
+      if (facts.detectedKind !== "h5-web") return [];
+      const op = facts.openplay;
+      if (!op || op.feedOrientation !== "landscape") return [];
+      const findings = [];
+      if (op.customDetailEntryButton === true) {
+        findings.push(
+          makeFinding(this, {
+            platforms: ["douyin-xiaozhan"],
+            file: op.file,
+            evidence: '"feedOrientation": "landscape", "customDetailEntryButton": true',
+            suggestedFix: '"customDetailEntryButton": false',
+            advice: "抖音小站横屏 Feed 必须常驻平台主按钮，禁止设置 customDetailEntryButton: true。请改为 false。"
+          })
+        );
+      }
+      for (const hit of facts.runtime?.douyinCustomEntryCalls || []) {
+        findings.push(
+          makeFinding(this, {
+            platforms: ["douyin-xiaozhan"],
+            file: hit.displayFile,
+            line: hit.line,
+            evidence: hit.evidence,
+            advice: "横屏 Feed 场景下禁止调用 dy.enterDetail() / dy.setBtnVisibility() 自定义主按钮行为，请移除或仅限竖屏启用。"
+          })
+        );
+      }
+      return capFindings(findings);
+    }
+  },
+  {
+    id: "DOUYIN_DIRECT_HOST_OR_LEGACY_SDK",
+    title: "检测到直调宿主 tt.* 或旧版 openplay.* API",
+    severity: "warning",
+    category: "sdk",
+    confidence: "medium",
+    effort: "medium",
+    autoFixable: false,
+    fixMethod: "迁移为官方 douyin-interact-bridge dy.* 接口",
+    evaluate(facts) {
+      const hits = facts.runtime?.douyinLegacyOrHostSdk || [];
+      if (facts.detectedKind !== "h5-web" || hits.length === 0) return [];
+      return mapHits(hits, this, (hit) => ({
+        platforms: ["douyin-xiaozhan"],
+        confidence: hit.isVendor ? "low" : "medium",
+        file: hit.displayFile,
+        line: hit.line,
+        evidence: hit.evidence,
+        advice: "抖音小站应通过官方 dy.* 桥接 API 交互，避免直接调用宿主 tt.* 或已废弃的 openplay.* 接口，以免真机审核或升级后失效。"
+      }));
+    }
+  },
+  {
+    id: "DOUYIN_FIRST_PACKAGE_OVER_4MB",
+    title: "包体超过抖音小站移动首包 4 MiB 建议上限",
+    severity: "warning",
+    category: "size",
+    confidence: "confirmed",
+    effort: "medium",
+    autoFixable: false,
+    fixMethod: "压缩图片/音频或裁剪非首屏资源至 4 MiB 以内",
+    evaluate(facts) {
+      if (facts.detectedKind !== "h5-web" || facts.totalBytes <= 4 * 1024 * 1024) return [];
+      return [
+        makeFinding(this, {
+          platforms: ["douyin-xiaozhan"],
+          file: facts.relativePackageRoot,
+          evidence: `原始总体积 ${formatMiB(facts.totalBytes)} MiB（移动首包建议上限 4.00 MiB）`,
+          advice: "抖音小站移动端首包推荐不超过 4 MiB，以保证信息流 Feed 秒开体验。建议压缩纹理与音频、裁剪冗余语言或示例资源。"
+        })
+      ];
+    }
+  },
   {
     id: "DOUYIN_CLI_INJECTED_SDK",
     title: "douyin-interact-bridge-sdk.js 将由抖音小站CLI自动注入",

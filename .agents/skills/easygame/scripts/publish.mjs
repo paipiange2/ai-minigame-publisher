@@ -4273,7 +4273,7 @@ async function main() {
         "  node publish.mjs studio [--workspace <dir>] [--port 4173] [--no-open]",
         "  node publish.mjs list [--json]",
         "  node publish.mjs doctor [--platforms a,b | --preset name] [--auth] [--environment] [--json]",
-        "  node publish.mjs doctor --project <projectDir> [--platforms a,b | --preset name] [--config file] [--json]",
+        "  node publish.mjs doctor --project <projectDir> [--platforms a,b | --preset name] [--config file] [--prompt] [--json]",
         "  node publish.mjs setup  [--platforms a,b | --preset name] [--yes] [--json]",
         "  node publish.mjs login  [--platforms a,b | --preset name] [--dry-run] [--json]",
         "  node publish.mjs scan <rootDir> [--depth 2] [--json]",
@@ -4415,7 +4415,7 @@ async function main() {
         if (flags.auth || flags.environment) {
           throw new Error("doctor --project 为纯本地只读工程代码体检，不支持与 --auth 或 --environment 同时使用；检查本机环境或登录态请运行 `doctor --environment` / `doctor --auth`。");
         }
-        const { diagnoseProject, formatProjectDoctorReport } = await import("./project-doctor.mjs");
+        const { diagnoseProject, formatProjectDoctorReport, buildDoctorFixPrompt } = await import("./project-doctor.mjs");
         const report = diagnoseProject({
           projectDir: projectTarget,
           platforms: selected,
@@ -4423,9 +4423,22 @@ async function main() {
           registry
         });
         report.version = VERSION;
-        asJson ? console.log(JSON.stringify(report, null, 2)) : console.log(formatProjectDoctorReport(report));
+        if (flags.prompt) {
+          const aiFixPrompt = buildDoctorFixPrompt(report);
+          if (asJson) {
+            report.aiFixPrompt = aiFixPrompt;
+            console.log(JSON.stringify(report, null, 2));
+          } else {
+            console.log(aiFixPrompt);
+          }
+        } else {
+          asJson ? console.log(JSON.stringify(report, null, 2)) : console.log(formatProjectDoctorReport(report));
+        }
         process.exitCode = 0;
         return;
+      }
+      if (flags.prompt) {
+        throw new Error("--prompt 仅支持与 doctor --project <projectDir> 同时使用。");
       }
       const report = runDoctor(registry, selected, { checkAuth: Boolean(flags.auth) });
       report.version = VERSION;

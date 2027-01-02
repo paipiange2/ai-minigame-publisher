@@ -695,7 +695,7 @@ function gameSurface(page,frame) {
 
 async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy, landscape, seed, recorder }, evidence, offline = false) {
   fs.mkdirSync(evidence, {recursive:true});
-  const embedded=platformId==="itch-io";
+  const embedded = platformId === "itch-io" || platformId === "google-playground";
   const viewport = landscape ? {width:844,height:390} : { width:390, height:844 };
   const allowed = new Set(tree.files.map(([name])=>name));
   const events = [];
@@ -932,9 +932,18 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
     await finishLoad();
     if (!offline && crazy) checkCrazy(trace,steps);
     trace.status = interaction ? "passed" : "not_run";
+    const envName = platformId === "xiaohongshu-widget"
+      ? "xhs-offline-csp"
+      : platformId === "google-playground"
+        ? "google-playground-iframe"
+        : platformId === "taptap-maker"
+          ? "taptap-maker-browser"
+          : "browser";
     return {status:trace.status, reason:interaction?undefined:"首屏已显示，暂无可验证的交互脚本", boot:true,
-      environment:platformId === "xiaohongshu-widget" ? "xhs-offline-csp" : "browser",
+      environment:envName,
       ...(platformId === "xiaohongshu-widget" ? { cspEnforced: true, deviceValidation: "not_verified" } : {}),
+      ...(platformId === "google-playground" ? { sandboxedIframe: true, deviceValidation: "not_verified" } : {}),
+      ...(platformId === "taptap-maker" ? { independentFromPlay: true, deviceValidation: "not_verified" } : {}),
       embedded, viewport, sdk:trace.environment==="mock-sdk"?"simulated":undefined,
       browser:browser.version(), title, events, interaction };
   } catch(err) {

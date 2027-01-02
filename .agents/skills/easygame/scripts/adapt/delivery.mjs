@@ -86,6 +86,13 @@ export function destinationFor(platformId, cfg, preview) {
   if (platformId === "xiaohongshu-widget") return { ...destination,
     action: preview ? "redapp_preview" : "redapp_submit",
     appName: cfg.appName, category: cfg.category, icon: cfg.icon, cover: cfg.cover };
+  if (platformId === "taptap-maker") return { ...destination,
+    action: preview ? "upload_mini_app_preview" : "submit_mini_app",
+    devId: String(cfg.devId || "").trim(), appId: String(cfg.appId || "").trim(),
+    versionName: cfg.versionName };
+  if (platformId === "google-playground") return { ...destination,
+    action: "portal_handoff",
+    gcpProject: cfg.gcpProject, cloudRunService: cfg.cloudRunService };
   return { ...destination, action: "handoff" };
 }
 

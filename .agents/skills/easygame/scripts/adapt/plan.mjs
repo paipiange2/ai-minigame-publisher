@@ -21,7 +21,9 @@ const adapters = {
   "telegram-miniapp": { sdk: telegram, css: safeArea, official: "待配置 HTTPS 站点并在 Telegram 中验证", guide: "将解压后的静态目录部署到 HTTPS 站点，通过 BotFather 绑定入口。" },
   "douyin-xiaozhan": { dedicated: "douyin-canvas2d", guide: "使用 douyin-interact-bridge-cli 完成校验、双 DPR 模拟器自检与草稿上传，真机验证后在网页确认投稿。" },
   "wechat-minigame": { dedicated: "wechat-canvas2d", guide: "解压后使用微信开发者工具导入工程，填入正式 AppID 完成真机预览与提审。" },
-  "xiaohongshu-widget": { dedicated: "xhs-offline-csp", guide: "在本地无网严格 CSP 容器回放通过后，用 redapp preview 扫码完成真机体验确认再提审。" }
+  "xiaohongshu-widget": { dedicated: "xhs-offline-csp", guide: "在本地无网严格 CSP 容器回放通过后，用 redapp preview 扫码完成真机体验确认再提审。" },
+  "taptap-maker": { dedicated: "taptap-maker-h5", css: safeArea, official: "需用 taptap-cli upload-mini-app-package 独立上传并在 TapTap 开发者中心提审（不继承 Play 端结论）", guide: "核对 TapTap Maker 开发者 ID、应用 ID 与版本号，用独立 ZIP 上传，切勿复用 TapTap Play 审核结论。" },
+  "google-playground": { dedicated: "google-playground-iframe", css: "html{overscroll-behavior:contain}body>canvas:only-of-type{max-width:100%;max-height:100dvh}", official: "待上传 Google Playground / AI Studio 或部署 Cloud Run 后验证", guide: "将通过离线沙箱 iframe 复验的 ZIP 上传 Google Playground / AI Studio，或部署到 Cloud Run。" }
 };
 export const defaultIds = Object.keys(adapters).filter(id => !adapters[id].dedicated);
 export const ids = Object.keys(adapters);

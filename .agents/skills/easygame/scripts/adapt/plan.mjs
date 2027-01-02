@@ -5,6 +5,7 @@ import { buildCanvasTarget, readCanvasRules } from "../canvas-targets.mjs";
 import { crazyPlan, crazySdk, crazyBridge } from "./crazygames.mjs";
 import { DOUYIN_ADAPTER_VERSION, douyinPlan } from "./douyin.mjs";
 import { WECHAT_ADAPTER_VERSION, wechatPlan } from "./wechat.mjs";
+import { XHS_ADAPTER_VERSION, xhsPlan } from "./xiaohongshu.mjs";
 
 const youtube = "https://www.youtube.com/game_api/v1";
 const telegram = "https://telegram.org/js/telegram-web-app.js";
@@ -19,7 +20,8 @@ const adapters = {
   "crazygames": { css: "html{overscroll-behavior:contain}canvas{touch-action:none}", official: "待开发者后台 Basic Launch 测试", guide: "基础模式，不启用广告与云存档。上传 ZIP 后在开发者后台测试。" },
   "telegram-miniapp": { sdk: telegram, css: safeArea, official: "待配置 HTTPS 站点并在 Telegram 中验证", guide: "将解压后的静态目录部署到 HTTPS 站点，通过 BotFather 绑定入口。" },
   "douyin-xiaozhan": { dedicated: "douyin-canvas2d", guide: "使用 douyin-interact-bridge-cli 完成校验、双 DPR 模拟器自检与草稿上传，真机验证后在网页确认投稿。" },
-  "wechat-minigame": { dedicated: "wechat-canvas2d", guide: "解压后使用微信开发者工具导入工程，填入正式 AppID 完成真机预览与提审。" }
+  "wechat-minigame": { dedicated: "wechat-canvas2d", guide: "解压后使用微信开发者工具导入工程，填入正式 AppID 完成真机预览与提审。" },
+  "xiaohongshu-widget": { dedicated: "xhs-offline-csp", guide: "在本地无网严格 CSP 容器回放通过后，用 redapp preview 扫码完成真机体验确认再提审。" }
 };
 export const defaultIds = Object.keys(adapters).filter(id => !adapters[id].dedicated);
 export const ids = Object.keys(adapters);
@@ -41,6 +43,13 @@ export function plan(project, platforms = defaultIds) {
         platformId, name: spec.name, portalUrl: spec.portalUrl, guide: a.guide,
         strategy: "rules", adapterVersion: WECHAT_ADAPTER_VERSION,
         ...wechatPlan(src)
+      };
+    }
+    if (platformId === "xiaohongshu-widget") {
+      return {
+        platformId, name: spec.name, portalUrl: spec.portalUrl, guide: a.guide,
+        strategy: "rules", adapterVersion: XHS_ADAPTER_VERSION,
+        ...xhsPlan(src)
       };
     }
     if (["douyin-xiaozhan-standard", "wechat-minigame-standard", "ambiguous-minigame"].includes(src.profile.kind)) {

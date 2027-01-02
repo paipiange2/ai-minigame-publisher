@@ -387,59 +387,70 @@ export function convertEsmToCommonJs(source, fileLabel = "module.js") {
   let defaultExported = false;
   let out = code;
 
-  // Named imports: import { a, b as c } from "./mod.js";
+  // Default + named imports: import foo, { a, b as c } from "./mod.js";
   out = out.replace(
-    /^\s*import\s*\{([^}]+)\}\s*from\s*(["'])([^"']+)\2\s*;?/gm,
-    (_, spec, _q, mod) => {
+    /(^|[;\n])[ \t]*import\s+([A-Za-z_$][\w$]*)\s*,\s*\{([^}]+)\}\s*from\s*(["'])([^"']+)\4\s*;?/gm,
+    (_, lead, id, spec, _q, mod) => {
       const mapped = spec.split(",").map(s => s.trim()).filter(Boolean).map(item => {
         const parts = item.split(/\s+as\s+/);
         return parts.length === 2 ? `${parts[0].trim()}: ${parts[1].trim()}` : parts[0].trim();
       }).join(", ");
-      return `const { ${mapped} } = require(${JSON.stringify(mod)});`;
+      return `${lead}const __eg_imp_${id} = require(${JSON.stringify(mod)}); const ${id} = __eg_imp_${id} && __eg_imp_${id}.default !== undefined ? __eg_imp_${id}.default : __eg_imp_${id}; const { ${mapped} } = __eg_imp_${id};`;
+    }
+  );
+  // Named imports: import { a, b as c } from "./mod.js";
+  out = out.replace(
+    /(^|[;\n])[ \t]*import\s*\{([^}]+)\}\s*from\s*(["'])([^"']+)\3\s*;?/gm,
+    (_, lead, spec, _q, mod) => {
+      const mapped = spec.split(",").map(s => s.trim()).filter(Boolean).map(item => {
+        const parts = item.split(/\s+as\s+/);
+        return parts.length === 2 ? `${parts[0].trim()}: ${parts[1].trim()}` : parts[0].trim();
+      }).join(", ");
+      return `${lead}const { ${mapped} } = require(${JSON.stringify(mod)});`;
     }
   );
   // Namespace imports: import * as ns from "./mod.js";
   out = out.replace(
-    /^\s*import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*(["'])([^"']+)\2\s*;?/gm,
-    (_, ns, _q, mod) => `const ${ns} = require(${JSON.stringify(mod)});`
+    /(^|[;\n])[ \t]*import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*(["'])([^"']+)\3\s*;?/gm,
+    (_, lead, ns, _q, mod) => `${lead}const ${ns} = require(${JSON.stringify(mod)});`
   );
   // Default imports: import foo from "./mod.js";
   out = out.replace(
-    /^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s*(["'])([^"']+)\2\s*;?/gm,
-    (_, id, _q, mod) => `const __eg_imp_${id} = require(${JSON.stringify(mod)}); const ${id} = __eg_imp_${id} && __eg_imp_${id}.default !== undefined ? __eg_imp_${id}.default : __eg_imp_${id};`
+    /(^|[;\n])[ \t]*import\s+([A-Za-z_$][\w$]*)\s+from\s*(["'])([^"']+)\3\s*;?/gm,
+    (_, lead, id, _q, mod) => `${lead}const __eg_imp_${id} = require(${JSON.stringify(mod)}); const ${id} = __eg_imp_${id} && __eg_imp_${id}.default !== undefined ? __eg_imp_${id}.default : __eg_imp_${id};`
   );
   // Side-effect imports: import "./mod.js";
   out = out.replace(
-    /^\s*import\s*(["'])([^"']+)\1\s*;?/gm,
-    (_, _q, mod) => `require(${JSON.stringify(mod)});`
+    /(^|[;\n])[ \t]*import\s*(["'])([^"']+)\2\s*;?/gm,
+    (_, lead, _q, mod) => `${lead}require(${JSON.stringify(mod)});`
   );
 
   // export default function / class / expr
-  out = out.replace(/^\s*export\s+default\s+/gm, () => {
+  out = out.replace(/(^|[;\n])[ \t]*export\s+default\s+/gm, (_, lead) => {
     defaultExported = true;
-    return "exports.default = ";
+    return `${lead}exports.default = `;
   });
 
   // export async function name / export function name
-  out = out.replace(/^\s*export\s+(async\s+)?function\s+([A-Za-z_$][\w$]*)/gm, (_, asyncKw, name) => {
+  out = out.replace(/(^|[;\n])[ \t]*export\s+(async\s+)?function\s+([A-Za-z_$][\w$]*)/gm, (_, lead, asyncKw, name) => {
     exportedNames.add(name);
-    return `${asyncKw || ""}function ${name}`;
+    return `${lead}${asyncKw || ""}function ${name}`;
   });
 
   // export class name
-  out = out.replace(/^\s*export\s+class\s+([A-Za-z_$][\w$]*)/gm, (_, name) => {
+  out = out.replace(/(^|[;\n])[ \t]*export\s+class\s+([A-Za-z_$][\w$]*)/gm, (_, lead, name) => {
     exportedNames.add(name);
-    return `class ${name}`;
+    return `${lead}class ${name}`;
   });
 
   // export const/let/var name
-  out = out.replace(/^\s*export\s+(const|let|var)\s+([A-Za-z_$][\w$]*)/gm, (_, kind, name) => {
+  out = out.replace(/(^|[;\n])[ \t]*export\s+(const|let|var)\s+([A-Za-z_$][\w$]*)/gm, (_, lead, kind, name) => {
     exportedNames.add(name);
-    return `${kind} ${name}`;
+    return `${lead}${kind} ${name}`;
   });
 
   // export { a, b as c };
-  out = out.replace(/^\s*export\s*\{([^}]+)\}\s*;?/gm, (_, spec) => {
+  out = out.replace(/(^|[;\n])[ \t]*export\s*\{([^}]+)\}\s*;?/gm, (_, lead, spec) => {
     const lines = [];
     for (const rawItem of spec.split(",").map(s => s.trim()).filter(Boolean)) {
       const parts = rawItem.split(/\s+as\s+/);
@@ -447,7 +458,7 @@ export function convertEsmToCommonJs(source, fileLabel = "module.js") {
       const pub = (parts[1] || parts[0]).trim();
       lines.push(`exports.${pub} = ${local};`);
     }
-    return lines.join("\n");
+    return lead + lines.join("\n");
   });
 
   if (exportedNames.size > 0) {

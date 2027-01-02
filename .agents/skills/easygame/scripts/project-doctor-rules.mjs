@@ -574,7 +574,7 @@ export const PROJECT_DOCTOR_RULES = [
           file: hit.displayFile,
           line: hit.line,
           evidence: hit.evidence,
-          advice: "小红书离线 ZIP 容器不支持 <script type=\"module\"> 及相对 import。请使用 Vite/esbuild/Rollup 等工具打包为经典脚本 <script src=\"./app.js\">。"
+          advice: "小红书离线 ZIP 容器不支持 <script type=\"module\"> 及相对 import。可用 `adapt.mjs build --platforms xiaohongshu-widget` 自动将静态相对 ES Module 打包为经典 IIFE 脚本并在无网严格 CSP 容器中复验，或使用 Vite/esbuild/Rollup 输出经典脚本。"
         }))
       );
       findings.push(

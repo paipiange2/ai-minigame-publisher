@@ -8,6 +8,7 @@ import { loadIdentityError } from "./load-identity.mjs";
 import { fail, inside, inventory } from "./snapshot.mjs";
 import { executableScript, htmlScripts, maskInertHtml, scriptSrc } from "./html-scripts.mjs";
 import { crazyMock, crazySdk, checkCrazy } from "./crazygames.mjs";
+import { XHS_STRICT_CSP } from "./xiaohongshu.mjs";
 
 const quotaMessage="浏览器配额不足，请检查可用存储空间后重试";
 
@@ -600,9 +601,19 @@ const entry = { file:"index.html" };
 // alone is misleading when the game is transparent, off-screen or covered.
 async function captureFrame(page, file) {
   const deadline = Date.now() + 5000;
+  let lastScreenshotErr = null;
   do {
     page.checkErrors();
-    const png = await page.screenshot({ scale:"css" });
+    let png;
+    try {
+      png = await page.screenshot({ scale:"css" });
+      lastScreenshotErr = null;
+    } catch (err) {
+      if (!/Unable to capture screenshot|Protocol error/i.test(err?.message || "")) throw err;
+      lastScreenshotErr = err;
+      await page.waitForTimeout(100);
+      continue;
+    }
     const painted = await page.evaluate(async data => {
       const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
       const image = await createImageBitmap(new Blob([bytes], { type:"image/png" }));
@@ -620,6 +631,7 @@ async function captureFrame(page, file) {
     }
     await page.waitForTimeout(100);
   } while (Date.now() < deadline);
+  if (lastScreenshotErr) throw lastScreenshotErr;
   throw diagnostic("BLANK_SCREEN", `未检测到可见画面 (${path.basename(file)})`, entry);
 }
 
@@ -763,6 +775,12 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
         const file = url.split(/[?#]/)[0].replace(`${origin}/game/`,"");
         reportError("RESOURCE_ERROR", "资源加载或解码失败", { file });
       });
+      if (platformId === "xiaohongshu-widget") {
+        await fresh.exposeFunction("__egCspViolation", (directive, blockedUri, sourceFile, lineNumber) => {
+          const file = sourceFile ? String(sourceFile).replace(`${origin}/game/`, "") : "index.html";
+          reportError("XHS_CSP_VIOLATION", `小红书严格 CSP 拦截（${directive}：${blockedUri || "inline"}）`, { file, line: lineNumber || undefined });
+        });
+      }
       fresh.on("pageerror", err=>{
         // Chromium includes the storage key in the exception text. A full
         // origin is not a source defect, even in the full patch protocol.
@@ -777,6 +795,11 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
     }
     await ctx.addInitScript(() => {
       document.addEventListener("easygame:ready",()=>window.__egRecord("ready"));
+      document.addEventListener("securitypolicyviolation", e => {
+        if (typeof window.__egCspViolation === "function") {
+          window.__egCspViolation(e.violatedDirective || e.effectiveDirective || "csp", e.blockedURI || "", e.sourceFile || "", e.lineNumber || 0);
+        }
+      });
       window.addEventListener("error", ({target}) => {
         if (target instanceof HTMLImageElement || target instanceof HTMLScriptElement) {
           window.__egResourceError(target.currentSrc || target.src);
@@ -815,7 +838,10 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
         return route.abort();
       }
       trace.resources.push({ file:key, status:"served" });
-      return route.fulfill({path:path.join(root,key),contentType:types[key.split(".").pop().toLowerCase()] || "application/octet-stream"});
+      const headers = platformId === "xiaohongshu-widget" && /\.html?$/i.test(key)
+        ? { "Content-Security-Policy": XHS_STRICT_CSP }
+        : undefined;
+      return route.fulfill({path:path.join(root,key),contentType:types[key.split(".").pop().toLowerCase()] || "application/octet-stream",headers});
     });
     // A later boot must neither compensate for a missing SDK call nor make
     // a valid earlier boot look like a duplicate. Keep the aggregate trace too.
@@ -907,7 +933,9 @@ async function replayOnce({ browser, root, tree, steps, demo, platformId, crazy,
     if (!offline && crazy) checkCrazy(trace,steps);
     trace.status = interaction ? "passed" : "not_run";
     return {status:trace.status, reason:interaction?undefined:"首屏已显示，暂无可验证的交互脚本", boot:true,
-      environment:"browser", embedded, viewport, sdk:trace.environment==="mock-sdk"?"simulated":undefined,
+      environment:platformId === "xiaohongshu-widget" ? "xhs-offline-csp" : "browser",
+      ...(platformId === "xiaohongshu-widget" ? { cspEnforced: true, deviceValidation: "not_verified" } : {}),
+      embedded, viewport, sdk:trace.environment==="mock-sdk"?"simulated":undefined,
       browser:browser.version(), title, events, interaction };
   } catch(err) {
     replaying = false;

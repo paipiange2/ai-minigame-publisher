@@ -83,6 +83,9 @@ export function destinationFor(platformId, cfg, preview) {
   if (platformId === "wechat-minigame") return { ...destination,
     action: "devtools_handoff",
     wxAppId: String(cfg.wxAppId || cfg.appId || "touristappid").trim() };
+  if (platformId === "xiaohongshu-widget") return { ...destination,
+    action: preview ? "redapp_preview" : "redapp_submit",
+    appName: cfg.appName, category: cfg.category, icon: cfg.icon, cover: cfg.cover };
   return { ...destination, action: "handoff" };
 }
 

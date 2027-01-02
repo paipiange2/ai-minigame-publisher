@@ -8,6 +8,7 @@ import { checkAssets, openBrowser, replay, unpackCandidate } from "./validate.mj
 import { issueScope, destinationFor } from "./delivery.mjs";
 import { checkDouyinPackageStructure, findDouyinCli, unpackDouyinZip, verifyDouyinZip } from "./douyin.mjs";
 import { checkWechatPackageBudget, findWechatCli, scanWechatResidualDom, unpackWechatZip, verifyWechatPayload } from "./wechat.mjs";
+import { auditXiaohongshuPayload } from "./xiaohongshu.mjs";
 export { confirmRelease, claimSubmission } from "./delivery.mjs";
 
 function check(condition, reason) {
@@ -57,6 +58,9 @@ function prepareTarget(dir, target, sourceTreeSha256, unpackDir) {
     unpackCandidate(zipPath, unpackDir, payloadTreeSha256, archiveRoot === "." ? "" : `${archiveRoot}/`);
     const root = target.kind === "directory" ? payloadDir : unpackDir;
     check(digest(checkAssets(root)) === digest(checks.external), `${platformId} 资源检查结果不匹配`);
+    if (platformId === "xiaohongshu-widget") {
+      auditXiaohongshuPayload(root, target.zipBytes);
+    }
   }
   return {
     platformId, outcome, checksDigest, archiveSha256, payloadTreeSha256,
@@ -229,6 +233,9 @@ export async function verifyRelease(releaseId, platforms) {
             digest(fs.readFileSync(prepared.artifact.zipPath)) === archiveSha256, "复验期间产物发生变化");
           if (result.environment === "browser" && ["youtube-playables", "telegram-miniapp"].includes(platformId))
             result.environment = "mock-sdk";
+          if (platformId === "xiaohongshu-widget") {
+            result.xhsAudit = auditXiaohongshuPayload(root, target.zipBytes);
+          }
           row.checks = { assets: "passed", zip: "passed", external: target.checks.external,
             browser: result, official: target.official ? "not_run" : "not_applicable" };
           row.checksDigest = digest(row.checks);

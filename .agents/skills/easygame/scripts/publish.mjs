@@ -2550,19 +2550,29 @@ async function executeForPlatform(platform, { inspection, config, outRoot, mode,
 
   // Tier A: Xiaohongshu Minitool (redapp CLI + minitool-zip-builder CSP audit & auto-externalize)
   if (platform.id === "xiaohongshu-widget") {
-    const sourceRoot = inspection.webRoot || inspection.effectiveRoot;
-    const autoExternalize = platCfg.autoExternalizeScripts !== false;
+    const sourceRoot = preparedArtifact?.payloadDir || inspection.webRoot || inspection.effectiveRoot;
+    const autoExternalize = !preparedArtifact && platCfg.autoExternalizeScripts !== false;
     const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), "xhs-stage-"));
     let audit;
     let zipInfo;
     try {
       audit = stageAndAuditXiaohongshuBundle(sourceRoot, tmpStage, {
-        extraExcludes,
-        skipAbsDir: outRoot,
+        extraExcludes: preparedArtifact ? new Set() : extraExcludes,
+        skipAbsDir: preparedArtifact ? null : outRoot,
         autoExternalizeScripts: autoExternalize
       });
-      const zipTarget = path.join(platOutDir, `${gameSlug}-${platform.id}.zip`);
-      zipInfo = createZipFromDir(tmpStage, zipTarget);
+      if (preparedArtifact?.zipPath) {
+        zipInfo = {
+          zipPath: preparedArtifact.zipPath,
+          zipBytes: preparedArtifact.zipBytes,
+          sha256: preparedArtifact.sha256,
+          fileCount: preparedArtifact.fileCount,
+          rawBytes: preparedArtifact.rawBytes
+        };
+      } else {
+        const zipTarget = path.join(platOutDir, `${gameSlug}-${platform.id}.zip`);
+        zipInfo = createZipFromDir(tmpStage, zipTarget);
+      }
     } finally {
       try { fs.rmSync(tmpStage, { recursive: true, force: true }); } catch { /* ignore */ }
     }
@@ -4615,7 +4625,8 @@ async function main() {
         const base = { name: platform.name, tier: platform.tier, portalUrl: platform.portalUrl,
           releaseId: release.releaseId, ...prepared };
         const douyinDraft = platform.id === "douyin-xiaozhan" && !confirmSubmit && prepared.official === "cli_simulator_passed";
-        if (!execute || platform.tier !== "A" || (prepared.outcome !== "verified" && !douyinDraft)) {
+        const xhsPreview = platform.id === "xiaohongshu-widget" && !confirmSubmit && prepared.verification === "passed";
+        if (!execute || platform.tier !== "A" || (prepared.outcome !== "verified" && !douyinDraft && !xhsPreview)) {
           results.push({ ...base, status: command === "plan" ? "ready" : "packaged" });
           continue;
         }

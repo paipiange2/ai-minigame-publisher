@@ -894,7 +894,7 @@ function resetAdapt() {
 function setupAdapt(ids) {
   if (!ids?.length) return;
   adaptEl("adaptPanel").classList.remove("hidden");
-  const optIn = new Set(["douyin-xiaozhan", "wechat-minigame"]);
+  const optIn = new Set(["douyin-xiaozhan", "wechat-minigame", "xiaohongshu-widget"]);
   adaptEl("adaptChoices").innerHTML = ids.map(id =>
     `<label><input type="checkbox" ${optIn.has(id) ? "" : "checked"} value="${esc(id)}"> ${esc(STATE.platforms.find(p => p.id === id)?.name || id)}</label>`).join("");
   adaptEl("adaptChoices").onchange = resetAdapt;
@@ -935,9 +935,11 @@ function renderAdapt(job, release) {
       <details><summary>${t.changes ? "改动与检查" : "适配计划"}</summary>
         ${esc(t.steps?.join(" → "))}
         ${(t.changes || []).map(c => c.mode
-          ? `<div>${esc(c.file)} · 模式 ${esc(c.mode)} · ${esc(c.feedOrientation || c.orientation)}${c.detailEntryMode ? ` / ${esc(c.detailEntryMode)}` : ""}${c.appId ? ` · AppID ${esc(c.appId)}` : ""}</div>`
+          ? c.mode === "xhs-offline-csp"
+            ? `<div>${esc(c.file)} · 严格 CSP 离线打包 · 模块打包 ${esc(c.bundledModules ?? 0)} · 外置脚本 ${esc(c.externalizedInline ?? 0)} · 外置事件 ${esc(c.externalizedEvents ?? 0)}</div>`
+            : `<div>${esc(c.file)} · 模式 ${esc(c.mode)} · ${esc(c.feedOrientation || c.orientation)}${c.detailEntryMode ? ` / ${esc(c.detailEntryMode)}` : ""}${c.appId ? ` · AppID ${esc(c.appId)}` : ""}</div>`
           : `<div>${esc(c.file)} · ${c.bytes ?? 0} B · ${esc(c.sdk || "布局适配")}</div>`).join("")}
-        ${t.checks ? `<div>资源：${esc(t.checks.assets)} · ZIP：${esc(t.checks.zip)} · 试玩：${esc(t.checks.browser.status)}${t.checks.browser.cliVersion ? ` · 抖音 CLI ${esc(t.checks.browser.cliVersion)}（双 DPR 错位：${t.checks.browser.feed?.dprLayoutMismatch ? "是" : "否"}，真机：${esc(t.checks.browser.deviceValidation || "未验证")}）` : ""}${t.platformId === "wechat-minigame" && t.checks.browser.budget ? ` · 主包 ${(t.checks.browser.budget.mainPackageBytes / 1024).toFixed(1)} KB / 总包 ${(t.checks.browser.budget.totalBytes / 1024).toFixed(1)} KB · DevTools：${esc(t.checks.official)} · 真机：${esc(t.checks.browser.deviceValidation || "not_verified")}` : ""}</div>` : ""}
+        ${t.checks ? `<div>资源：${esc(t.checks.assets)} · ZIP：${esc(t.checks.zip)} · 试玩：${esc(t.checks.browser.status)}${t.checks.browser.cliVersion ? ` · 抖音 CLI ${esc(t.checks.browser.cliVersion)}（双 DPR 错位：${t.checks.browser.feed?.dprLayoutMismatch ? "是" : "否"}，真机：${esc(t.checks.browser.deviceValidation || "未验证")}）` : ""}${t.platformId === "wechat-minigame" && t.checks.browser.budget ? ` · 主包 ${(t.checks.browser.budget.mainPackageBytes / 1024).toFixed(1)} KB / 总包 ${(t.checks.browser.budget.totalBytes / 1024).toFixed(1)} KB · DevTools：${esc(t.checks.official)} · 真机：${esc(t.checks.browser.deviceValidation || "not_verified")}` : ""}${t.platformId === "xiaohongshu-widget" && t.checks.browser.cspEnforced ? ` · 无网严格 CSP：已开启 · 真机预览：${esc(t.checks.browser.deviceValidation || "not_verified")}` : ""}</div>` : ""}
         <div class="muted">${esc(t.guide)}</div>
       </details>
       ${artifact ? `<div class="row-start" style="margin-top:6px">

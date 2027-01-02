@@ -10,6 +10,7 @@ import { attemptTarget } from "./repair.mjs";
 import { engineHint, policy, sourceScope } from "./model.mjs";
 import { buildAndValidateDouyin, checkDouyinPackageStructure, findDouyinCli, unpackDouyinZip, verifyDouyinZip } from "./douyin.mjs";
 import { buildAndValidateWechat, findWechatCli, unpackWechatZip, verifyWechatPayload } from "./wechat.mjs";
+import { auditXiaohongshuPayload, packXiaohongshuWork, transformXiaohongshu } from "./xiaohongshu.mjs";
 
 const DEDICATED_PLATFORMS = new Set(["douyin-xiaozhan", "wechat-minigame"]);
 const NON_H5_KINDS = new Set(["douyin-xiaozhan-standard", "wechat-minigame-standard", "ambiguous-minigame"]);
@@ -104,6 +105,26 @@ export async function runJob(id,settings={}) {
           if (platform === "wechat-minigame") {
             return buildAndValidateWechat({ input, dest, target: t, src, notify, checkCancel });
           }
+          if (platform === "xiaohongshu-widget") {
+            notify("transforming");
+            const work = path.join(dest, "work"), sealed = path.join(dest, "candidate");
+            const change = transformXiaohongshu({ input, work, target: t });
+            const external = checkAssets(work);
+            checkCancel();
+            notify("building");
+            const zip = path.join(sealed, "game.zip");
+            const artifact = packXiaohongshuWork(work, zip);
+            const payload = path.join(sealed, "payload");
+            const tree = inventory(work);
+            unpackCandidate(zip, payload, tree.sha, "");
+            const xhsAudit = auditXiaohongshuPayload(payload, artifact.zipBytes);
+            checkCancel();
+            notify("validating");
+            const result = await replay(browser, payload, src.config, path.join(dest, "evidence"), platform);
+            checkBaseline(job.baseline, result);
+            result.xhsAudit = xhsAudit;
+            return { sealed, change, external, artifact, tree, result };
+          }
           notify("transforming");
           const work = path.join(dest,"work"), sealed = path.join(dest,"candidate");
           if (!patched) fs.cpSync(input,work,{recursive:true});
@@ -149,8 +170,10 @@ export async function runJob(id,settings={}) {
           }
           unpackCandidate(archive,payload,row.payloadTreeSha256,prefixDir?prefixDir+"/":"");
           const external=checkAssets(payload);
+          const xhsAudit = platform === "xiaohongshu-widget" ? auditXiaohongshuPayload(payload, bytes.length) : null;
           const result=await replay(browser,payload,src.config,path.join(out,"evidence"),platform);
           checkBaseline(job.baseline,result);
+          if (xhsAudit) result.xhsAudit = xhsAudit;
           if (row.checks.browser.status==="passed" && result.status!=="passed") fail("REGRESSION","无法重现已通过的交互验证");
           Object.assign(t,{restoredFrom:job.resumeFrom,strategy:row.strategy,attempts:row.attempts,
             blockers:[],readiness:"ready"});
@@ -159,7 +182,7 @@ export async function runJob(id,settings={}) {
         };
         const completed=checkpoint(job,platform);
         const {sealed,change,external,artifact,tree,result}=completed ? await restore(completed) :
-          DEDICATED_PLATFORMS.has(platform) ? await validate(out, false) :
+          (DEDICATED_PLATFORMS.has(platform) || platform === "xiaohongshu-widget") ? await validate(out, false) :
           await attemptTarget({job,t,out,input,settings,notify,checkCancel,validate,config:src.config});
         checkCancel();
         t.changes=[change];

@@ -142,7 +142,7 @@
   </div>
 
   <div style="margin-top:14px;padding:10px 14px;border-radius:10px;border:1px solid rgba(52,211,153,.35);background:rgba(52,211,153,.08);font-size:13px;color:#d1fae5;" id="renameNotice">
-    📢 <strong>更名公告：</strong>本项目已自 v2.2.0 起由 <code>ai-minigame-publisher</code> 正式更名为 <strong><code>easygame</code>（当前最新版本）</strong>；历史版本记录均完整保留，老用户重新安装会自动迁移旧目录与本地 Key。
+    📢 <strong>版本公告：</strong>项目自 v2.2.0 起由 <code>ai-minigame-publisher</code> 更名并统一为 <strong><code>easygame</code></strong>，当前最新 <strong>v3.3.0</strong>（素材与体检 · 发布任务中心 · 六端适配）；历史版本记录均完整保留，老用户重新安装会自动迁移旧目录与本地 Key。
   </div>
 
   <section class="hero">
@@ -235,23 +235,31 @@
   </section>
 
   <section class="section">
-    <h2 id="secPreview">工作台实拍：3 步选模板 → 扫码/填 Key → 一键发布（http://127.0.0.1:4173）</h2>
+    <h2 id="secPreview">工作台实拍：素材与体检 → 发布任务中心 → 3 步选模板发布（http://127.0.0.1:4173）</h2>
     <div class="box">
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;">
         <div>
-          <strong style="font-size:14px;">① 选 36 精选 / 400+ 免费模板</strong>
+          <strong style="font-size:14px;" id="prevPromoCap">新 · 素材与体检（v3.3）：18 平台阻塞项与推荐入口</strong>
+          <img class="preview-img" src="./assets/studio-5-promo-check.png" alt="v3.3 Media &amp; Preflight check across 18 platforms" loading="lazy" />
+        </div>
+        <div>
+          <strong style="font-size:14px;" id="prevTaskCap">新 · 发布任务中心（v3.2）：后台任务记录与发布结果</strong>
+          <img class="preview-img" src="./assets/studio-6-task-center.png" alt="v3.2 Publish Task Center with task record and results" loading="lazy" />
+        </div>
+        <div>
+          <strong style="font-size:14px;" id="prev1Cap">① 选 36 精选 / 400+ 免费模板</strong>
           <img class="preview-img" src="./assets/studio-1-templates.png" alt="Step 1: OpenGame Templates" loading="lazy" />
         </div>
         <div>
-          <strong style="font-size:14px;">② 零 AI 改名字转封面 + 实时试玩</strong>
-          <img class="preview-img" src="./assets/studio-2-customize.png" alt="Step 2: Customize & Play" loading="lazy" />
+          <strong style="font-size:14px;" id="prev2Cap">② 零 AI 改名字转封面 + 实时试玩</strong>
+          <img class="preview-img" src="./assets/studio-2-customize.png" alt="Step 2: Customize &amp; Play" loading="lazy" />
         </div>
         <div>
-          <strong style="font-size:14px;">③ 扫码/填 Key 登录 + 全选一键发布</strong>
-          <img class="preview-img" src="./assets/studio-3-publish.png" alt="Step 3: Login & Publish" loading="lazy" />
+          <strong style="font-size:14px;" id="prev3Cap">③ 扫码/填 Key 登录 + 全选一键发布</strong>
+          <img class="preview-img" src="./assets/studio-3-publish.png" alt="Step 3: Login &amp; Publish" loading="lazy" />
         </div>
         <div>
-          <strong style="font-size:14px;">④ 可选：小白可视化 AI 配置与测通</strong>
+          <strong style="font-size:14px;" id="prev4Cap">④ 可选：小白可视化 AI 配置与测通</strong>
           <img class="preview-img" src="./assets/studio-4-ai-config.png" alt="Step 4: Visual AI Setup" loading="lazy" />
         </div>
       </div>
@@ -401,8 +409,8 @@ function renderOutputs() {
 function applyLang() {
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   document.getElementById("renameNotice").innerHTML = lang === "zh"
-    ? "📢 <strong>更名公告：</strong>本项目已自 v2.2.0 起由 <code>ai-minigame-publisher</code> 正式更名为 <strong><code>easygame</code>（当前最新版本）</strong>；历史版本记录均完整保留，老用户重新安装会自动迁移旧目录与本地 Key。"
-    : "📢 <strong>Renamed to <code>easygame</code> (Latest):</strong> Formerly <code>ai-minigame-publisher</code> (v1.0–v2.1). All history is preserved and re-installing automatically migrates legacy skill folders & local credentials.";
+    ? "📢 <strong>版本公告：</strong>项目自 v2.2.0 起由 <code>ai-minigame-publisher</code> 更名并统一为 <strong><code>easygame</code></strong>，当前最新 <strong>v3.3.0</strong>（素材与体检 · 发布任务中心 · 六端适配）；历史版本记录均完整保留，老用户重新安装会自动迁移旧目录与本地 Key。"
+    : "📢 <strong>Version Notice:</strong> Renamed from <code>ai-minigame-publisher</code> to <code>easygame</code> at v2.2.0; latest is <strong>v3.3.0</strong> (Media &amp; Preflight, Publish Task Center, Six-Target Adaptation). All history is preserved and re-installing migrates legacy folders &amp; local credentials.";
   document.getElementById("heroTag").textContent = lang === "zh"
     ? "拍片哥EasyGame v3.3 · 素材与体检 · 发布任务中心 · 环境自检 · 18 平台一键发布"
     : "EasyGame v3.3 · Media & Preflight · Publish Task Center · Environment Check · 18 Platforms";
@@ -439,7 +447,13 @@ function applyLang() {
   document.getElementById("secDrop").textContent = lang === "zh" ? "本地小游戏一键体检（纯浏览器计算，绝不上传文件）" : "Local Mini-Game Inspector (100% In-Browser, Zero Uploads)";
   document.getElementById("dropTitle").textContent = lang === "zh" ? "把你的小游戏文件夹拖到这里，或点击选择文件夹" : "Drop your mini-game folder here, or click to pick a folder";
   document.getElementById("dropSub").textContent = lang === "zh" ? "纯前端本地扫描工程类型、体积、外链风险与 SDK 接入情况，自动勾选兼容平台并生成发布口令" : "Scans project type, bundle size, external URLs, and SDK signals locally, then auto-selects compatible platforms below";
-  document.getElementById("secPreview").textContent = lang === "zh" ? "工作台实拍：3 步选模板 → 扫码/填 Key → 一键发布（http://127.0.0.1:4173）" : "Visual Studio Screenshots: Pick Template -> Login -> One-Click Publish";
+  document.getElementById("secPreview").textContent = lang === "zh" ? "工作台实拍：素材与体检 → 发布任务中心 → 3 步选模板发布（http://127.0.0.1:4173）" : "Visual Studio Screenshots: Media & Preflight, Publish Task Center, then Pick Template -> Login -> Publish";
+  document.getElementById("prevPromoCap").textContent = lang === "zh" ? "新 · 素材与体检（v3.3）：18 平台阻塞项与推荐入口" : "New · Media & Preflight (v3.3): blockers and recommendations across 18 platforms";
+  document.getElementById("prevTaskCap").textContent = lang === "zh" ? "新 · 发布任务中心（v3.2）：后台任务记录与发布结果" : "New · Publish Task Center (v3.2): background task record and results";
+  document.getElementById("prev1Cap").textContent = lang === "zh" ? "① 选 36 精选 / 400+ 免费模板" : "① Pick from 36 curated / 400+ free templates";
+  document.getElementById("prev2Cap").textContent = lang === "zh" ? "② 零 AI 改名字转封面 + 实时试玩" : "② Rename & cover without AI + live playtest";
+  document.getElementById("prev3Cap").textContent = lang === "zh" ? "③ 扫码/填 Key 登录 + 全选一键发布" : "③ QR/Key login + select-all one-click publish";
+  document.getElementById("prev4Cap").textContent = lang === "zh" ? "④ 可选：小白可视化 AI 配置与测通" : "④ Optional: visual AI setup and connection test";
   document.getElementById("secPick").textContent = lang === "zh" ? "交互式选择平台（自动生成 Agent 口令 & CLI 命令）" : "Interactive Platform Picker (Generates Agent Prompt & CLI Command)";
   document.getElementById("lblAgentPrompt").textContent = lang === "zh" ? "直接发给 AI Agent：" : "Send to your AI Agent:";
   document.getElementById("lblCliCmd").textContent = lang === "zh" ? "命令行直接执行（预览 / 打包）：" : "Run directly via CLI (preview / pack):";

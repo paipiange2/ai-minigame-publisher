@@ -665,7 +665,7 @@ const STATE = {
 };
 
 function esc(s) {
-  return String(s || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 }
 
 let toastTimer = null;
@@ -1465,7 +1465,7 @@ function resetPromo(name) {
 function showCheck(check) {
   const panel=promoEl('promoReport');
   panel.classList.remove('hidden');
-  panel.innerHTML=`<div class="row"><h2>发布体检 · ${esc(check.kind)} · ${esc(check.sizeMB)} MiB</h2>
+  panel.innerHTML=`<div class="row"><h2>发布体检 · ${esc(check.kind)} · ${esc(check.sizeMB<0.01?'<0.01':check.sizeMB)} MiB</h2>
     <button id="useSuggested" class="btn sm" ${check.recommended.length?'':'disabled'}>勾选推荐平台并前往发布</button></div>
     <p class="muted">${check.recommended.length?'优先考虑：'+esc(check.recommended.map(platformName).join('、')):'请先处理下列问题。'} · 本地检查，未验证平台审核结果</p>
     <div class="row-start">${Object.entries(check.counts).map(([s,n])=>`<span class="pill">${promoStatuses[s]} ${n}</span>`).join('')}</div>

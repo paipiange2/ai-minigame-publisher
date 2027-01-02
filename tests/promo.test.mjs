@@ -128,7 +128,10 @@ test('Studio records gameplay, downloads the kit, edits and applies a locale wit
       const frames=decoded.stdout.split(/\r?\n/).filter(l=>/^0,/.test(l));
       assert.ok(frames.length>40 && new Set(frames.map(l=>l.split(',').at(-1))).size>1);
     }
-  } else assert.match(kit.warnings.join(' '),/FFmpeg/);
+  } else {
+    t.diagnostic('FFmpeg unavailable; skipped MP4/GIF frame decoding assertions');
+    assert.match(kit.warnings.join(' '),/FFmpeg/);
+  }
   const original=JSON.parse(fs.readFileSync(path.join(game,'publish.config.json')));
   await page.fill('#promoTitle','点星挑战');
   await page.selectOption('#promoLanguage','en');

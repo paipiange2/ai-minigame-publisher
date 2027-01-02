@@ -2,7 +2,7 @@
 
 [简体中文](./README.md) | **English** | [Live Online Site](https://paipiange2.github.io/easygame/) | [Changelog](./CHANGELOG.md) | [Linux.do](https://linux.do/t/topic/3433653)
 
-**V3.3.0** · [Studio media & preflight](.agents/skills/easygame/references/studio-v33.md): check 18 platforms, edit drafts in six languages, export five artwork formats and capture gameplay. AI is opt-in. Images and screenshots require Chromium; silent MP4 and GIF also require FFmpeg.
+**V3.4.0** · [Studio media & preflight](.agents/skills/easygame/references/studio-v33.md) · [Adaptation & Dedicated Douyin/WeChat Canvas 2D Migration](.agents/skills/easygame/references/adapt-v3.md): read-only code-level project diagnostics (`doctor --project` & Studio), 18-platform preflight, six-language drafts, artwork/gameplay capture, plus dedicated Canvas 2D migration for `douyin-xiaozhan` and `wechat-minigame`. AI is opt-in. Images and screenshots require Chromium; silent MP4 and GIF also require FFmpeg.
 
 The Studio now runs publishing in the background, keeps the last 30 tasks per project, and retries only definite failures. Run `publish.mjs doctor --environment` to check Node, optional dependencies and Chromium. Confirm each Xiaohongshu preview on a real phone. A submission receipt is not a live listing.
 
@@ -13,7 +13,7 @@ The Studio now runs publishing in the background, keeps the last 30 tasks per pr
 
 > **Migration Notice (`easygame` is the latest official version)**: Starting from **v2.2.0**, `ai-minigame-publisher` has been renamed to **`easygame`**. All historical releases (`v1.0.0` – `v2.1.0`) and commit records remain intact in [CHANGELOG.md](./CHANGELOG.md). Existing installations continue to work; re-running the installer automatically upgrades to `~/.agents/skills/easygame`, cleans up the legacy folder, and inherits saved local keys from `~/.ai-minigame-publisher/` into `~/.easygame/`.
 
-An out-of-the-box, zero-dependency Agent Skill (compatible with Antigravity, Claude Code, Codex, Cursor, and other `~/.agents/skills/` agents) that lets you **browse 400+ OpenGame templates, customize with or without an LLM, and publish AI mini-games to 18 platforms** (select one, a preset, or select all) via the built-in **v3.3 Local Studio UI (`publish.mjs studio`)** or CLI.
+An out-of-the-box, zero-dependency Agent Skill (compatible with Antigravity, Claude Code, Codex, Cursor, and other `~/.agents/skills/` agents) that lets you **browse 400+ OpenGame templates, customize with or without an LLM, and publish AI mini-games to 18 platforms** (select one, a preset, or select all) via the built-in **v3.4 Local Studio UI (`publish.mjs studio`)** or CLI.
 
 It automatically detects your project type, installs missing official platform CLIs, validates and builds clean ZIP packages, uploads via official CLIs / Open Cloud APIs with a two-step confirmation gate, and generates an offline visual publish dashboard (`launchpad.html`) for web-only portals.
 

@@ -299,6 +299,18 @@ node "$scripts/adapt.mjs" build $game --platforms youtube-playables --ai migrate
 - **验证与发布边界**：`build` 与 `verify` 均对同一份封存 `game.zip` 执行官方 `check`、双 DPR Feed `preview`（含 `--actions` 切页与操作用例、校验 `dpr_layout_mismatch: false`）及 `--scene detail` 独立冷启动，保留 CLI 版本、规则号与双 DPR 截图证据。模拟器与真机尚未完全对齐，产物保持 `candidate` 且 `deviceValidation: "not_verified"`。`publish.mjs` 对 `douyin-xiaozhan` 分离 `upload` 草稿上传与 `publish` 网页投稿；打开网页投稿（CLI 退出码 7）记录为 `awaiting_user`，绝不推断为已投稿。
 - **复现命令**：`node scripts/check-douyin.mjs`（需本机已安装 `douyin-interact-bridge-cli`），冻结复验用 `node scripts/check-douyin.mjs --verify runs/douyin-…`；无官方 CLI 环境可运行 `node --test tests/adapt-douyin.test.mjs`。
 
+## 微信小游戏 Canvas 2D 专用迁移（`wechat-minigame`）
+
+`wechat-minigame` 为专用迁移目标，不在默认六端 H5 列表内，按需通过 `--platforms wechat-minigame`（或在 Studio 勾选「微信小游戏」）显式启用。构建前保持原工程只读。
+
+- **支持与准入**：
+  - 已有标准微信小游戏工程（`game.js` + `game.json` + `project.config.json`，且识别为微信宿主，与抖音信号同时冲突时返回 `AMBIGUOUS_HOST`）：直接走残留 DOM 扫描、包体门禁与本地 `wx` 运行时模拟。
+  - Canvas 2D 示例（含 `easygame-rules` 与 `<canvas id="stage">`，如 `examples/demo-h5`）与导出 `createGame(host)` 的多文件 Canvas 2D 模块（`adapt.wechat.gameModule` / `adapt.douyin.gameModule` / `src/game.js`，支持 ESM 自动转 CommonJS 并保留静态资源）：生成标准 `game.js`、`game.json`、`project.config.json`、`wx-host.js`（映射 `wx.createCanvas`、`wx.onTouch*`、`wx.onShow`/`wx.onHide`、`wx.createInnerAudioContext`、`wx.getStorageSync`/`setStorageSync`）与 `shared/game-core.js`，将 DOM HUD 和重开按钮迁入 Canvas 绘制与命中测试。
+  - 纯 DOM（`WECHAT_CANVAS_REQUIRED`）、WebGL/Three.js（`WECHAT_WEBGL_UNSUPPORTED`）、未拆离 DOM 的 Canvas 工程（`WECHAT_MANUAL_MIGRATION_REQUIRED`）会在 `plan` 阶段阻断。
+- **包体门禁与分包**：分别统计主包与总包，总包超过 20 MiB 返回 `WECHAT_TOTAL_OVER_20MB`，主包超过 4 MiB 返回 `WECHAT_MAIN_OVER_4MB`；可在 `adapt.wechat.subpackages`（或 `game.json`）声明分包目录以从主包计费中拆出。
+- **验证与发布边界**：`build` 与 `verify` 均对同一份封存 `game.zip` 执行残留浏览器 DOM/Web API 扫描（零容忍 `document.*`/`window.addEventListener`/`localStorage` 等，违者报 `WECHAT_RESIDUAL_DOM`）、包体门禁、隔离 Node VM `wx` 运行时模拟（验证首屏绘制、点击、拖拽、倒计时结算、前后台暂停恢复、画布内重开无重复循环与跨重启 `wx.setStorageSync` 存档）以及可选微信开发者工具 CLI 校验（通过 `EASYGAME_WECHAT_CLI` 或标准安装路径探测）。缺少开发者工具 CLI 时 `checks.official` 诚实记为 `not_run`，有 CLI 通过时记为 `devtools_cli_passed`；无论是否有 CLI，真机结论均单独记录为 `deviceValidation: "not_verified"` 且产物保持 `candidate`，不冒充可直接上线。
+- **复现命令**：`node scripts/check-wechat.mjs --verify` 与 `node --test tests/adapt-wechat.test.mjs`。
+
 ## 核对冻结版本
 
 ```powershell

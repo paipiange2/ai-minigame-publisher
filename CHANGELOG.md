@@ -10,6 +10,13 @@
 
 ---
 
+## v3.4.0 · 抖音/微信小游戏 Canvas 2D 专用迁移与只读代码体检
+
+- **微信小游戏 Canvas 2D 专用迁移（`wechat-minigame`）**：按需启用（保留默认六端 H5 矩阵不变），支持标准微信小游戏直通、`examples/demo-h5` 规则直迁与多文件 `createGame(host)` 模块迁移（自动转换 ESM → CommonJS 并保留本地资源）；生成 `game.js`、`game.json`、`project.config.json`、`wx-host.js` 与 `shared/game-core.js`，将 DOM HUD 与重开按钮迁入 Canvas 绘制和命中测试；内置残留浏览器 DOM/Web API 扫描、4 MiB 主包 / 20 MiB 总包与 `subpackages` 分包门禁、隔离 Node VM `wx` 运行时模拟（验证首屏、点击、拖拽、倒计时结算、前后台 `onHide`/`onShow`、画布重开与跨重启 `wx.setStorageSync` 存档）及可选微信开发者工具 CLI 校验；DevTools 与真机结论诚实分列展示。
+- **抖音小站 Canvas 2D 专用迁移（`douyin-xiaozhan`）**：基于官方 `douyin-interact-bridge-cli` 模板拆分为 `scenes/feed.js` 与 `scenes/detail.js`，内置 `host.storage` 云存档桥接与横屏 Feed 平台主按钮硬规，接入官方 `check`、`pack`、双 DPR `preview` 与详情冷启动自检，分离 `upload` 草稿上传与 `publish` 网页投稿（`awaiting_user`）。
+- **只读项目代码级适配体检（`doctor --project` + Studio 面板）**：合入零依赖静态兼容性诊断引擎（感谢 @lai-bluejay，PR #12），并在 Studio「发布素材中心」新增 `GET /api/doctor/project` 与「代码适配体检」按钮，输出 `file:line` 精确定位、平台就绪度分级与修复建议，严格只读不修改原工程。
+- **多槽存档与异步修复加固**：新增单档导入多槽（`previewImport`）、异步数组返回修复及宿主信号冲突识别（`AMBIGUOUS_HOST`）。
+
 ## v3.3.0 · 素材与体检
 
 - 新增 [素材与体检](.agents/skills/easygame/references/studio-v33.md)，按工程类型、资源、工具及平台配置检查 18 个入口，给出修复建议和优先平台。

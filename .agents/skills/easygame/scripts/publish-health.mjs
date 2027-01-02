@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
-export const VERSION = '3.3.0';
+export const VERSION = '3.4.0';
 
 // One mutually exclusive bucket per destination. Preserve the original adapter
 // status separately: e.g. a package may already have uploaded before a blocker.

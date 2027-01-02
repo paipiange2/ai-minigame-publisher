@@ -295,9 +295,11 @@
           <h2>我的本地小游戏</h2>
           <div class="muted small">当前目录：<span class="mono" id="workspaceLabel"></span></div>
         </div>
-        <div class="row-start" style="flex:1;max-width:520px;justify-content:flex-end;">
-          <input class="input" id="customWorkspaceInput" placeholder="粘贴你电脑里其他小游戏文件夹路径，例如 D:\my-games" style="max-width:340px;" />
+        <div class="row-start" style="flex:1;max-width:640px;justify-content:flex-end;">
+          <input class="input" id="customWorkspaceInput" placeholder="粘贴你电脑里其他小游戏文件夹路径，例如 D:\my-games" style="max-width:300px;" />
           <button class="btn sm" id="switchWorkspaceBtn">切换文件夹</button>
+          <input type="file" id="importZipInput" accept=".zip,application/zip" class="hidden" />
+          <button class="btn sm primary" id="importZipBtn">📦 导入 ZIP</button>
           <button class="btn sm" id="refreshProjectsBtn">刷新</button>
         </div>
       </div>
@@ -947,7 +949,7 @@ function resetAdapt() {
 function setupAdapt(ids) {
   if (!ids?.length) return;
   adaptEl("adaptPanel").classList.remove("hidden");
-  const optIn = new Set(["douyin-xiaozhan", "wechat-minigame", "xiaohongshu-widget"]);
+  const optIn = new Set(["douyin-xiaozhan", "wechat-minigame", "xiaohongshu-widget", "taptap-maker", "google-playground"]);
   adaptEl("adaptChoices").innerHTML = ids.map(id =>
     `<label><input type="checkbox" ${optIn.has(id) ? "" : "checked"} value="${esc(id)}"> ${esc(STATE.platforms.find(p => p.id === id)?.name || id)}</label>`).join("");
   adaptEl("adaptChoices").onchange = resetAdapt;
@@ -1978,6 +1980,34 @@ async function refreshProjects() {
 // Event Listeners
 document.getElementById("activeProjectSelect").onchange = (e) => selectProject(e.target.value, false);
 document.getElementById("refreshProjectsBtn").onclick = () => refreshProjects().then(() => toast("已刷新本地游戏列表"));
+document.getElementById("importZipBtn").onclick = () => document.getElementById("importZipInput").click();
+document.getElementById("importZipInput").onchange = async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (!file) return;
+  const btn = document.getElementById("importZipBtn");
+  btn.disabled = true;
+  btn.textContent = "导入中...";
+  try {
+    const qs = new URLSearchParams({ fileName: file.name });
+    const res = await fetch("/api/projects/import-zip?" + qs, {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: file
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) throw new Error(data.error || `导入失败 (${res.status})`);
+    STATE.projects = data.projects || [];
+    renderLocalProjects();
+    await selectProject(data.projectName, true);
+    toast(`已导入「${data.projectName}」（${data.detectedKind}，${data.fileCount} 个文件）`);
+  } catch (err) {
+    toast("导入 ZIP 失败：" + err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📦 导入 ZIP";
+  }
+};
 document.getElementById("switchWorkspaceBtn").onclick = async () => {
   const p = document.getElementById("customWorkspaceInput").value.trim();
   if (!p) return toast("请先粘贴文件夹路径", true);

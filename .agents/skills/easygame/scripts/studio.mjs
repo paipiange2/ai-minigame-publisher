@@ -23,6 +23,7 @@ import { createPublishJobs, xhsPreview } from './publish-jobs.mjs';
 import { VERSION, repairEnvironment } from './publish-health.mjs';
 import { publishDigest, inspectProject, loadProjectConfig } from "./publish.mjs";
 import { diagnoseProject, buildDoctorFixPrompt } from "./project-doctor.mjs";
+import { importZipBuffer, MAX_ZIP_ARCHIVE_BYTES } from "./import-project.mjs";
 import { createAdaptApi } from "./adapt/studio-api.mjs";
 import { prepareRelease } from "./adapt/release.mjs";
 import { validateDestinations } from "./adapt/delivery.mjs";
@@ -1119,6 +1120,24 @@ async function runAiModifyProject(projectDir, instruction, settingsPath = SETTIN
 // HTTP Server
 // ============================================================================
 
+function readRequestBuffer(req, maxBytes = MAX_ZIP_ARCHIVE_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy();
+        reject(new Error(`上传内容超过 ${(maxBytes / 1048576).toFixed(0)} MiB 上限。`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
 function readRequestBody(req, maxBytes = 10 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -1303,7 +1322,9 @@ export function createStudioServer({
         if ((origin && origin !== studioOrigin) || (fetchSite && !["none", "same-origin"].includes(fetchSite))) {
           return sendJson(res, 403, { ok: false, error: "Forbidden origin" });
         }
-        if (req.method === "POST" && req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+        const ct = req.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+        const allowZip = pathname === "/api/projects/import-zip" && ct === "application/zip";
+        if (req.method === "POST" && ct !== "application/json" && !allowZip) {
           return sendJson(res, 415, { ok: false, error: "Expected application/json" });
         }
       }
@@ -1377,6 +1398,40 @@ export function createStudioServer({
       if (req.method === "POST" && pathname === "/api/templates/pull") {
         const body = JSON.parse((await readRequestBody(req)) || "{}");
         return sendJson(res, 200, await pullOpenGameTemplate(absWorkspace, body.slug, body.folderName, credentialsPath));
+      }
+
+      if (req.method === "POST" && pathname === "/api/projects/import-zip") {
+        if (jobs.busyAny || promoBusy.size) {
+          return sendJson(res, 409, { ok: false, error: "当前有任务进行中，请稍后再导入。" });
+        }
+        const contentType = String(req.headers["content-type"] || "").toLowerCase();
+        let zipBuffer;
+        let projectName;
+        let fileName;
+        let overwrite = false;
+        if (contentType.includes("application/json")) {
+          const body = JSON.parse((await readRequestBody(req, Math.ceil(MAX_ZIP_ARCHIVE_BYTES * 1.4))) || "{}");
+          if (typeof body.zipBase64 !== "string" || !body.zipBase64.trim()) {
+            throw new Error("缺少 zipBase64 数据。");
+          }
+          zipBuffer = Buffer.from(body.zipBase64.replace(/^data:[^;]+;base64,/i, ""), "base64");
+          projectName = body.projectName;
+          fileName = body.fileName || "imported-game.zip";
+          overwrite = body.overwrite === true;
+        } else {
+          zipBuffer = await readRequestBuffer(req, MAX_ZIP_ARCHIVE_BYTES);
+          projectName = reqUrl.searchParams.get("name") || undefined;
+          fileName = reqUrl.searchParams.get("fileName") || "imported-game.zip";
+          overwrite = reqUrl.searchParams.get("overwrite") === "1";
+        }
+        const imported = importZipBuffer({
+          zipBuffer,
+          workspaceDir: absWorkspace,
+          projectName,
+          fileName,
+          overwrite
+        });
+        return sendJson(res, 200, { ...imported, projects: listWorkspaceProjects(absWorkspace, credentialsPath) });
       }
 
       if (req.method === "GET" && pathname === "/api/project/inspect") {

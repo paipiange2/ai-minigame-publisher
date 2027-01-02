@@ -4354,6 +4354,28 @@ async function main() {
       return;
     }
 
+    if (command === "import") {
+      const zipPath = positionals[0];
+      if (!zipPath) throw new Error("缺少参数 <zipPath>（用法：publish.mjs import <game.zip> [--workspace <dir>] [--name <folder>] [--overwrite]）。");
+      const { importZipFile } = await import("./import-project.mjs");
+      const workspaceDir = flags.workspace ? path.resolve(String(flags.workspace)) : process.cwd();
+      const report = importZipFile(zipPath, {
+        workspaceDir,
+        projectName: flags.name ? String(flags.name) : undefined,
+        overwrite: Boolean(flags.overwrite)
+      });
+      if (asJson) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(`已安全导入 ZIP 工程：${report.projectName}`);
+        console.log(`目录：${report.projectDir}`);
+        console.log(`类型：${report.detectedKind} · 文件数：${report.fileCount} · 体积：${(report.totalBytes / 1048576).toFixed(2)} MiB`);
+        console.log(`代码体检：通过 ${report.doctorSummary.pass} · 告警 ${report.doctorSummary.warning} · 受阻 ${report.doctorSummary.blocked}`);
+      }
+      process.exitCode = 0;
+      return;
+    }
+
     if (command === "create-taptap-draft") {
       const targetDir = positionals[0];
       if (!targetDir) throw new Error("缺少参数 <projectDir>。");

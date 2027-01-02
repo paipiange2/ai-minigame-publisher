@@ -932,13 +932,19 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
     if (!commentOnlyMap.has(c.url)) commentOnlyMap.set(c.url, c);
   }
 
-  // Explicit config media existence checks (read-only)
+  // Explicit config media existence checks (read-only, strictly inside projectDir)
+  const resolveInsideProject = (relPath) => {
+    const abs = path.resolve(absDir, relPath);
+    const rel = path.relative(absDir, abs);
+    if (path.isAbsolute(rel) || rel === ".." || rel.startsWith(`..${path.sep}`)) return null;
+    return abs;
+  };
   const missingConfigMedia = [];
   const checkMediaRef = (scope, field, relVal) => {
     if (typeof relVal !== "string" || !relVal.trim()) return;
     if (/^(?:https?:|data:|blob:)/i.test(relVal.trim())) return;
-    const abs = path.resolve(absDir, relVal.trim());
-    if (!fs.statSync(abs, { throwIfNoEntry: false })?.isFile()) {
+    const abs = resolveInsideProject(relVal.trim());
+    if (!abs || !fs.statSync(abs, { throwIfNoEntry: false })?.isFile()) {
       missingConfigMedia.push({ scope, field, ref: relVal.trim(), path: relVal.trim() });
     }
   };
@@ -968,8 +974,8 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
     : (typeof config.icon === "string" && config.icon.trim() ? config.icon.trim() : null);
   let iconCheck = null;
   if (xhsIconRel && !/^(?:https?:|data:|blob:)/i.test(xhsIconRel)) {
-    const absIcon = path.resolve(absDir, xhsIconRel);
-    if (fs.statSync(absIcon, { throwIfNoEntry: false })?.isFile()) {
+    const absIcon = resolveInsideProject(xhsIconRel);
+    if (absIcon && fs.statSync(absIcon, { throwIfNoEntry: false })?.isFile()) {
       iconCheck = { explicit: true, rel: xhsIconRel, ...validateXiaohongshuImage(absIcon, "icon") };
     }
   }
@@ -979,8 +985,8 @@ export function extractProjectFacts(projectDir, config = {}, configPath = null) 
   const coverRel = explicitCoverRel || inspection.coverCandidate || null;
   let coverCheck = null;
   if (coverRel && !/^(?:https?:|data:|blob:)/i.test(coverRel)) {
-    const absCover = path.resolve(absDir, coverRel);
-    if (fs.statSync(absCover, { throwIfNoEntry: false })?.isFile()) {
+    const absCover = resolveInsideProject(coverRel);
+    if (absCover && fs.statSync(absCover, { throwIfNoEntry: false })?.isFile()) {
       coverCheck = { explicit: Boolean(explicitCoverRel), rel: coverRel, ...validateXiaohongshuImage(absCover, "cover") };
     }
   }
